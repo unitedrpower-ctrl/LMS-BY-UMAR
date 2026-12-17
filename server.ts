@@ -277,6 +277,70 @@ export function loadDatabaseStateFromDisk() {
   }
 }
 
+// Auto-Seed Owner Account on Server Startup
+export function ensureOwnerAccountSeeded() {
+  const ownerEmail = (process.env.OWNER_EMAIL || 'unitedrpower@gmail.com').trim().toLowerCase();
+  const ownerPasswordEnv = process.env.OWNER_PASSWORD || process.env.MASTER_PASSWORD || '';
+  
+  let ownerUser = users.find(u => 
+    (u.email && u.email.toLowerCase() === ownerEmail) || 
+    u.role === 'Owner' || 
+    isMasterOwnerEmail(u.email)
+  );
+
+  const hashedPassword = ownerPasswordEnv ? hashPassword(ownerPasswordEnv) : (ownerUser?.loginPassword || hashPassword('UmarMaster2026!'));
+
+  if (!ownerUser) {
+    ownerUser = {
+      id: 'usr-owner-umar-259',
+      companyId: 'comp-owner',
+      name: 'Umar Chaudhary (Master Owner)',
+      email: ownerEmail,
+      role: 'Owner',
+      dailyRate: 350.0,
+      joinedDate: '2024-01-01',
+      avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
+      loginSerial: 'OWNER-01',
+      loginPassword: hashedPassword,
+      status: 'Active',
+      isGoogleUser: true,
+      profileCompleted: true,
+      mustChangePassword: false,
+      designation: 'Platform Owner & Master Administrator',
+      adminPermissions: {
+        canViewPayroll: true,
+        canEditPayroll: true,
+        canMarkAttendance: true,
+        canManageSites: true,
+        canManageUsers: true,
+        canAccessSettings: true
+      }
+    };
+    users.push(ownerUser);
+    console.log(`[OWNER AUTO-SEED SUCCESS]: Created dedicated Owner account for ${ownerEmail}`);
+  } else {
+    ownerUser.email = ownerEmail;
+    ownerUser.role = 'Owner';
+    ownerUser.companyId = 'comp-owner';
+    ownerUser.status = 'Active';
+    ownerUser.mustChangePassword = false;
+    ownerUser.profileCompleted = true;
+    if (ownerPasswordEnv) {
+      ownerUser.loginPassword = hashPassword(ownerPasswordEnv);
+    }
+    ownerUser.adminPermissions = {
+      canViewPayroll: true,
+      canEditPayroll: true,
+      canMarkAttendance: true,
+      canManageSites: true,
+      canManageUsers: true,
+      canAccessSettings: true
+    };
+    console.log(`[OWNER AUTO-SEED SUCCESS]: Verified and updated Owner account for ${ownerEmail}`);
+  }
+  saveDatabaseStateToDisk();
+}
+
 // Clean Slate Database Migration Script (Single-Tenant Dedicated System Alignment)
 export function runDatabaseMigrationCleanup() {
   console.log('[DATABASE MIGRATION START]: Aligning single-tenant dedicated organization data...');
@@ -309,6 +373,9 @@ export function runDatabaseMigrationCleanup() {
   if (notices.length === 0) notices = [...INITIAL_NOTICES];
   if (documents.length === 0) documents = [...INITIAL_DOCUMENTS];
 
+  // Ensure Owner account is always seeded
+  ensureOwnerAccountSeeded();
+
   // Save clean migration state back to disk
   saveDatabaseStateToDisk();
   console.log('[DATABASE MIGRATION COMPLETE]: Single-tenant dedicated LMS engine aligned successfully.');
@@ -325,6 +392,7 @@ export function generateCompanyCode(name: string, index: number = 1): string {
 // Initialize and migrate on boot
 loadDatabaseStateFromDisk();
 runDatabaseMigrationCleanup();
+ensureOwnerAccountSeeded();
 
 let masterOtpStore: Record<string, { code: string; expiresAt: number }> = {};
 
