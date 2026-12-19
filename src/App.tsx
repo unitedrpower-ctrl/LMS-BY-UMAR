@@ -29,6 +29,7 @@ import { AuthModal } from './components/auth/AuthModal';
 import { PublicAuthGuardView } from './components/auth/PublicAuthGuardView';
 import { CompleteProfileModal } from './components/CompleteProfileModal';
 import { ForcePasswordChangeModal } from './components/auth/ForcePasswordChangeModal';
+import { AccessControlMatrixView } from './components/views/AccessControlMatrixView';
 import { 
   deleteUserApi, 
   updateUserPasswordApi, 
@@ -36,6 +37,7 @@ import {
   getUsersApi, 
   getSitesApi, 
   saveSiteApi,
+  deleteSiteApi,
   getAttendanceApi, 
   bulkUpdateAttendanceApi,
   getPayrollApi, 
@@ -342,6 +344,59 @@ export default function App() {
     }
   };
 
+  const handleRefreshData = async () => {
+    try {
+      const uContext = users.find(u => u.id === currentUserId) || undefined;
+      const [
+        backendUsers,
+        backendSites,
+        backendAttendance,
+        backendPayrolls,
+        backendComplaints,
+        backendNotices,
+        backendDocuments
+      ] = await Promise.all([
+        getUsersApi(uContext).catch(() => null),
+        getSitesApi(uContext).catch(() => null),
+        getAttendanceApi(uContext).catch(() => null),
+        getPayrollApi(uContext).catch(() => null),
+        getComplaintsApi(uContext).catch(() => null),
+        getNoticesApi(uContext).catch(() => null),
+        getDocumentsApi(uContext).catch(() => null)
+      ]);
+
+      if (backendUsers && backendUsers.length > 0) setUsers(backendUsers);
+      if (backendSites && backendSites.length > 0) setSites(backendSites);
+      if (backendAttendance && backendAttendance.length > 0) setAttendance(backendAttendance);
+      if (backendPayrolls && backendPayrolls.length > 0) setPayrolls(backendPayrolls);
+      if (backendComplaints && backendComplaints.length > 0) setComplaints(backendComplaints);
+      if (backendNotices && backendNotices.length > 0) setNotices(backendNotices);
+      if (backendDocuments && backendDocuments.length > 0) setDocuments(backendDocuments);
+
+      try {
+        const myCompRes = await getMyCompanyApi(uContext);
+        if (myCompRes && myCompRes.company) {
+          setTenantCompany(myCompRes.company);
+        }
+      } catch {
+        // ignore
+      }
+    } catch (err: any) {
+      console.warn("Live sync error:", err.message);
+    }
+  };
+
+  const handleDeleteSite = async (siteId: string) => {
+    setSites(prev => prev.filter(s => s.id !== siteId));
+    setUsers(prev => prev.map(u => u.siteId === siteId ? { ...u, siteId: undefined } : u));
+    try {
+      const uContext = users.find(u => u.id === currentUserId) || undefined;
+      await deleteSiteApi(siteId, uContext);
+    } catch (err: any) {
+      console.warn("Delete site API error:", err.message);
+    }
+  };
+
   const handleSaveAttendanceRecords = async (records: Attendance[]) => {
     // 1. Update local state: if status is empty/None or _delete, remove record cleanly; otherwise update/insert
     let updatedAttendanceState: Attendance[] = [];
@@ -612,7 +667,15 @@ export default function App() {
             users={users}
             attendance={attendance}
             onSaveSite={handleSaveSite}
+            onDeleteSite={handleDeleteSite}
             currentUserRole={currentUser.role}
+          />
+        );
+      case 'accessMatrix':
+        return (
+          <AccessControlMatrixView
+            currentUser={currentUser}
+            lang={currentLang}
           />
         );
       case 'attendance':
@@ -757,6 +820,7 @@ export default function App() {
                 onToggleTheme={handleToggleTheme}
                 currentLang={currentLang}
                 onChangeLang={setCurrentLang}
+                onRefreshData={handleRefreshData}
               />
 
               {/* Navigation */}
@@ -764,6 +828,7 @@ export default function App() {
                 activeTab={activeTab}
                 setActiveTab={setActiveTab}
                 userRole={currentUser.role}
+                currentUser={currentUser}
                 unresolvedCount={unresolvedComplaintsCount}
                 pendingLoginCount={users.filter(u => u.status === 'Pending').length}
                 lang={currentLang}
@@ -806,12 +871,14 @@ export default function App() {
               onToggleTheme={handleToggleTheme}
               currentLang={currentLang}
               onChangeLang={setCurrentLang}
+              onRefreshData={handleRefreshData}
             />
 
             <Navigation
               activeTab={activeTab}
               setActiveTab={setActiveTab}
               userRole={currentUser.role}
+              currentUser={currentUser}
               unresolvedCount={unresolvedComplaintsCount}
               pendingLoginCount={users.filter(u => u.status === 'Pending').length}
               lang={currentLang}

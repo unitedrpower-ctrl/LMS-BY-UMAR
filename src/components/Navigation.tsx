@@ -1,5 +1,5 @@
 import React from 'react';
-import { UserRole } from '../types';
+import { User, UserRole } from '../types';
 import { LanguageCode, getTranslation } from '../lib/i18n';
 import { 
   LayoutDashboard, 
@@ -13,28 +13,39 @@ import {
   Server,
   Settings,
   FolderLock,
-  UserCheck
+  UserCheck,
+  ShieldCheck
 } from 'lucide-react';
 
 interface NavigationProps {
   activeTab: string;
   setActiveTab: (tab: string) => void;
   userRole: UserRole;
+  currentUser?: User;
   pendingComplaintsCount?: number;
   unresolvedCount?: number;
   pendingLoginCount?: number;
   lang?: LanguageCode;
 }
 
+export function isSuperOwner(user?: User | null): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  return user.role === 'Owner' || email === 'umarchoudhary259@gmail.com' || email === 'umarchaudhary259@gmail.com' || email === 'unitedrpower@gmail.com';
+}
+
 export const Navigation: React.FC<NavigationProps> = ({
   activeTab,
   setActiveTab,
   userRole,
+  currentUser,
   unresolvedCount = 0,
   pendingLoginCount = 0,
   lang = 'en'
 }) => {
   const t = (key: string, fallback?: string) => getTranslation(lang, key, fallback);
+
+  const isOwner = isSuperOwner(currentUser) || userRole === 'Owner';
 
   const allTabs = [
     { 
@@ -104,10 +115,22 @@ export const Navigation: React.FC<NavigationProps> = ({
       label: t('security', 'Security Settings'), 
       icon: FolderLock, 
       roles: ['Owner', 'Super Admin', 'HR Admin', 'Site Supervisor', 'Labor'] 
+    },
+    {
+      id: 'accessMatrix',
+      label: '🛡️ Access Matrix',
+      icon: ShieldCheck,
+      roles: ['Owner'],
+      ownerOnly: true
     }
   ];
 
-  const visibleTabs = allTabs.filter(tab => tab.roles.includes(userRole));
+  const visibleTabs = allTabs.filter(tab => {
+    if ((tab as any).ownerOnly) {
+      return isOwner;
+    }
+    return tab.roles.includes(userRole) || (isOwner && tab.id === 'accessMatrix');
+  });
 
   return (
     <nav id="app-main-navigation" className="bg-slate-900 border-b border-slate-800 text-slate-300">

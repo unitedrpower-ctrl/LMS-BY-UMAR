@@ -18,7 +18,8 @@ import {
   Printer, 
   FileText, 
   TrendingUp, 
-  ChevronRight 
+  ChevronRight,
+  AlertTriangle
 } from 'lucide-react';
 
 interface SitesViewProps {
@@ -26,6 +27,7 @@ interface SitesViewProps {
   users: User[];
   attendance?: Attendance[];
   onSaveSite: (site: Site) => void;
+  onDeleteSite?: (siteId: string) => void;
   currentUserRole: string;
 }
 
@@ -34,6 +36,7 @@ export const SitesView: React.FC<SitesViewProps> = ({
   users,
   attendance = [],
   onSaveSite,
+  onDeleteSite,
   currentUserRole
 }) => {
   const { t } = useI18n();
@@ -41,6 +44,8 @@ export const SitesView: React.FC<SitesViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState('2026-07');
   const [selectedSiteForMetrics, setSelectedSiteForMetrics] = useState<Site | null>(null);
+  const [siteToDelete, setSiteToDelete] = useState<Site | null>(null);
+  const [confirmSiteNameInput, setConfirmSiteNameInput] = useState('');
 
   const [editingSite, setEditingSite] = useState<Partial<Site>>({
     name: '',
@@ -465,12 +470,25 @@ export const SitesView: React.FC<SitesViewProps> = ({
                 </button>
 
                 {(currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin' || currentUserRole === 'Owner') && (
-                  <button
-                    onClick={() => handleOpenEditModal(site)}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-900 hover:underline"
-                  >
-                    Edit
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleOpenEditModal(site)}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
+                    >
+                      Edit
+                    </button>
+                    {onDeleteSite && (
+                      <button
+                        onClick={() => {
+                          setSiteToDelete(site);
+                          setConfirmSiteNameInput('');
+                        }}
+                        className="text-xs font-semibold text-red-600 hover:text-red-800 hover:underline cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -718,6 +736,64 @@ export const SitesView: React.FC<SitesViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Permanent Site Deletion Confirmation Modal */}
+      {siteToDelete && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-md shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-black text-red-600 flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5" /> Permanent Site Removal
+              </h3>
+              <button
+                onClick={() => setSiteToDelete(null)}
+                className="p-1 rounded-xl text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              You are about to permanently delete construction site <strong className="text-slate-900 dark:text-white">{siteToDelete.name}</strong> ({siteToDelete.id}). This action cannot be undone and will unassign all linked workers.
+            </p>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-slate-500">
+                Type site name (<span className="font-mono text-red-600">{siteToDelete.name}</span>) to confirm:
+              </label>
+              <input
+                type="text"
+                placeholder={siteToDelete.name}
+                value={confirmSiteNameInput}
+                onChange={(e) => setConfirmSiteNameInput(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                onClick={() => setSiteToDelete(null)}
+                className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={confirmSiteNameInput.trim() !== siteToDelete.name.trim()}
+                onClick={() => {
+                  if (onDeleteSite && confirmSiteNameInput.trim() === siteToDelete.name.trim()) {
+                    onDeleteSite(siteToDelete.id);
+                    setSiteToDelete(null);
+                  }
+                }}
+                className={`px-4 py-2 bg-red-600 hover:bg-red-500 text-white font-extrabold rounded-xl text-xs shadow-md transition-all ${
+                  confirmSiteNameInput.trim() !== siteToDelete.name.trim() ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                }`}
+              >
+                Permanently Delete Site
+              </button>
+            </div>
           </div>
         </div>
       )}

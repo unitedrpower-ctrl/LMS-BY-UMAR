@@ -39,6 +39,7 @@ interface HeaderBarProps {
   onToggleTheme?: () => void;
   currentLang?: LanguageCode;
   onChangeLang?: (lang: LanguageCode) => void;
+  onRefreshData?: () => Promise<void> | void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -56,12 +57,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   theme = 'light',
   onToggleTheme,
   currentLang = 'en',
-  onChangeLang
+  onChangeLang,
+  onRefreshData
 }) => {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showPwaModal, setShowPwaModal] = useState(false);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [syncSuccess, setSyncSuccess] = useState(false);
 
   const t = (key: string, fallback?: string) => getTranslation(currentLang, key, fallback);
 
@@ -177,6 +181,35 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2 flex-shrink-0">
+          {/* Top-Bar Refresh & Live Data Sync Button */}
+          {onRefreshData && (
+            <button
+              id="btn-header-refresh-sync"
+              onClick={async () => {
+                setIsRefreshing(true);
+                try {
+                  await onRefreshData();
+                  setSyncSuccess(true);
+                  setTimeout(() => setSyncSuccess(false), 3000);
+                } catch (e) {
+                  console.error('Refresh sync error:', e);
+                } finally {
+                  setIsRefreshing(false);
+                }
+              }}
+              disabled={isRefreshing}
+              className={`px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer ${
+                isRefreshing ? 'opacity-70 cursor-wait' : ''
+              }`}
+              title="Refresh and sync data across all active modules"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 text-indigo-400 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline font-extrabold">
+                {isRefreshing ? 'Syncing...' : syncSuccess ? 'Synced!' : 'Refresh'}
+              </span>
+            </button>
+          )}
+
           {/* Direct Instant Language Switcher (1-Tap Arabic / English) */}
           {onChangeLang && (
             <button
