@@ -1,4 +1,4 @@
-import { User, Site, Attendance, Payroll, Complaint, Notice, RoleInvitation, UserRole, Company, SubscriptionPlanType, DocumentItem, RolePermissionMatrix } from '../types';
+import { User, Site, Attendance, Payroll, Complaint, Notice, RoleInvitation, UserRole, Company, SubscriptionPlanType, DocumentItem, RolePermissionMatrix, KafeelRenewalLog } from '../types';
 
 /**
  * API Service Layer for Express Backend Routes (/api/*)
@@ -973,7 +973,7 @@ export async function getTenantCompanyApi(currentUser?: User): Promise<{
 }
 
 export async function updateTenantCompanySettingsApi(
-  settingsData: { crNumber?: string; address?: string; logoUrl?: string; name?: string; contactPhone?: string },
+  settingsData: { crNumber?: string; address?: string; logoUrl?: string; name?: string; contactPhone?: string; contactEmail?: string },
   currentUser?: User
 ): Promise<{ success: boolean; company: Company; message: string }> {
   return fetchApi('/api/tenant/company-settings', {
@@ -1055,6 +1055,31 @@ export async function purgeSampleDataApi(currentUser?: User): Promise<{
     method: 'POST',
     body: JSON.stringify({ confirmPhrase: 'PURGE' })
   }, currentUser);
+}
+
+// 21. Kafeel Iqama Renewal Dispatch & Logs
+export async function initiateKafeelRenewalApi(
+  data: {
+    workerId: string;
+    recipientEmail?: string;
+    sponsorName?: string;
+    notes?: string;
+  },
+  currentUser?: User
+): Promise<{
+  success: boolean;
+  message: string;
+  log: KafeelRenewalLog;
+  error?: string;
+}> {
+  return fetchApi('/api/kafeel/initiate-renewal', {
+    method: 'POST',
+    body: JSON.stringify(data)
+  }, currentUser);
+}
+
+export async function getKafeelRenewalLogsApi(currentUser?: User): Promise<KafeelRenewalLog[]> {
+  return fetchApi<KafeelRenewalLog[]>('/api/kafeel/renewal-logs', {}, currentUser);
 }
 
 

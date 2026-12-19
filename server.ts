@@ -7,7 +7,7 @@ import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 import ExcelJS from 'exceljs';
 
-import { User, Site, Attendance, Payroll, Complaint, Notice, UserRole, RoleInvitation, Company, SubscriptionPlanType, DocumentItem, RolePrivilegeKey, RolePermissionMatrix } from './src/types.js';
+import { User, Site, Attendance, Payroll, Complaint, Notice, UserRole, RoleInvitation, Company, SubscriptionPlanType, DocumentItem, RolePrivilegeKey, RolePermissionMatrix, KafeelRenewalLog } from './src/types.js';
 import { 
   INITIAL_USERS, 
   INITIAL_SITES, 
@@ -304,8 +304,11 @@ let complaints: Complaint[] = [];
 let notices: Notice[] = [];
 let roleInvitations: RoleInvitation[] = [];
 let documents: DocumentItem[] = [];
+let kafeelRenewalLogs: KafeelRenewalLog[] = [];
 let rolePermissionsMatrix: RolePermissionMatrix = normalizePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
 let rolePermissionsUpdatedAt: string = new Date().toISOString();
+
+const FOURTEEN_HOURS_MS = 14 * 60 * 60 * 1000;
 
 // Helper: Save Database State to Permanent Disk Store
 export function saveDatabaseStateToDisk() {
@@ -320,6 +323,7 @@ export function saveDatabaseStateToDisk() {
       notices,
       roleInvitations,
       documents,
+      kafeelRenewalLogs,
       rolePermissionsMatrix,
       rolePermissionsUpdatedAt,
       appMode: APP_MODE,
@@ -381,6 +385,12 @@ export function loadDatabaseStateFromDisk() {
 
       if (parsed.documents && Array.isArray(parsed.documents)) documents = parsed.documents;
       else documents = emptyOrSeed(INITIAL_DOCUMENTS);
+
+      if (parsed.kafeelRenewalLogs && Array.isArray(parsed.kafeelRenewalLogs)) {
+        kafeelRenewalLogs = parsed.kafeelRenewalLogs;
+      } else {
+        kafeelRenewalLogs = [];
+      }
 
       if (parsed.rolePermissionsMatrix) {
         rolePermissionsMatrix = normalizePermissionsMatrix(parsed.rolePermissionsMatrix);
@@ -914,11 +924,16 @@ function recalculateWorkerPayroll(userId: string, monthYear: string): Payroll | 
   let otHours = 0;
 
   userAttendance.forEach(att => {
+    const isAutoAbsent = att.autoAbsentReason === 'MISSING_OUT_14H' || att.status === 'Absent';
+    if (isAutoAbsent) {
+      absentCount += 1;
+      // Exclude unclosed 14h auto-absent shift/overtime hours from payroll calculation
+      return;
+    }
     if (att.status === 'Present') presentCount += 1;
     else if (att.status === 'Holiday') holidayCount += 1;
     else if (att.status === 'Leave') leaveCount += 1;
     else if (att.status === 'Half-Day') halfDayCount += 1;
-    else if (att.status === 'Absent') absentCount += 1;
     if (att.overtimeHours) otHours += att.overtimeHours;
   });
 
@@ -1021,6 +1036,76 @@ export function broadcastAttendanceEvent(data: {
       sseClients.splice(i, 1);
     }
   }
+}
+
+// 14-Hour Unclosed Check-In Auto-Absent Sweep (safe for Render sleep/wake cycles)
+export function sweepUnclosedCheckIns(): {
+  transitionedCount: number;
+  transitionedRecords: Attendance[];
+  recalculatedPayrolls: Payroll[];
+} {
+  const nowMs = Date.now();
+  const transitionedRecords: Attendance[] = [];
+  const affectedPairs = new Set<string>();
+
+  for (let i = 0; i < attendanceRecords.length; i++) {
+    const rec = attendanceRecords[i];
+    if (!rec) continue;
+    // Skip if already Absent/Holiday/Leave, already checked OUT, or already flagged
+    if (rec.status !== 'Present' && rec.status !== 'Half-Day') continue;
+    if (rec.checkOutAt || rec.checkOutTime) continue;
+    if (rec.autoAbsentReason === 'MISSING_OUT_14H') continue;
+    // Only sweep records with an explicit checkInAt timestamp (or autoAbsentAt)
+    if (!rec.checkInAt && !rec.autoAbsentAt) continue;
+
+    // Respect manual overrides applied after the check-in
+    const checkInMs = rec.checkInAt ? Date.parse(rec.checkInAt) : NaN;
+    const deadlineMs = rec.autoAbsentAt
+      ? Date.parse(rec.autoAbsentAt)
+      : (!Number.isNaN(checkInMs) ? checkInMs + FOURTEEN_HOURS_MS : NaN);
+
+    if (Number.isNaN(deadlineMs)) continue;
+
+    if (nowMs >= deadlineMs) {
+      const updated: Attendance = {
+        ...rec,
+        status: 'Absent',
+        autoAbsentReason: 'MISSING_OUT_14H',
+        autoAbsentAt: new Date(deadlineMs).toISOString(),
+        shiftHours: 0,
+        overtimeHours: 0,
+        notes: rec.notes
+          ? `${rec.notes} | Auto-Absent: No OUT scan within 14h (MISSING_OUT_14H)`
+          : 'Auto-Absent: No OUT scan within 14h (MISSING_OUT_14H)'
+      };
+      attendanceRecords[i] = updated;
+      transitionedRecords.push(updated);
+      affectedPairs.add(`${updated.userId}:${updated.date.substring(0, 7)}`);
+    }
+  }
+
+  const recalculatedPayrolls: Payroll[] = [];
+  if (transitionedRecords.length > 0) {
+    affectedPairs.forEach((pair) => {
+      const [wId, mYear] = pair.split(':');
+      const p = recalculateWorkerPayroll(wId, mYear);
+      if (p) recalculatedPayrolls.push(p);
+    });
+    saveDatabaseStateToDisk();
+    broadcastAttendanceEvent({
+      type: 'ATTENDANCE_UPDATE',
+      attendance: transitionedRecords,
+      recalculatedPayrolls,
+      timestamp: new Date().toISOString()
+    });
+    console.log(`[14H AUTO-ABSENT SWEEP]: Transitioned ${transitionedRecords.length} unclosed check-in(s) to Absent (MISSING_OUT_14H).`);
+  }
+
+  return {
+    transitionedCount: transitionedRecords.length,
+    transitionedRecords,
+    recalculatedPayrolls
+  };
 }
 
 // Middleware: Extract Current User & Tenant Company from Custom Headers (RBAC & SaaS Context)
@@ -1382,12 +1467,13 @@ async function startServer() {
       companies = [{ ...DEFAULT_PRODUCTION_COMPANY }];
     }
     const comp = companies[0];
-    const { crNumber, address, logoUrl, name, contactPhone } = req.body;
+    const { crNumber, address, logoUrl, name, contactPhone, contactEmail } = req.body;
     if (crNumber !== undefined) comp.crNumber = String(crNumber).trim();
     if (address !== undefined) comp.address = String(address).trim();
     if (logoUrl !== undefined) comp.logoUrl = String(logoUrl).trim();
     if (name !== undefined && String(name).trim()) comp.name = String(name).trim();
     if (contactPhone !== undefined) comp.contactPhone = String(contactPhone).trim();
+    if (contactEmail !== undefined) comp.contactEmail = String(contactEmail).trim();
     comp.updatedAt = new Date().toISOString();
 
     saveDatabaseStateToDisk();
@@ -3234,6 +3320,7 @@ System Administration • ${orgName}`;
 
   // 4. Attendance Endpoint & Automated Payroll Recalculation Engine
   app.get('/api/attendance', (req: AuthenticatedRequest, res) => {
+    sweepUnclosedCheckIns();
     const { siteId, userId, date } = req.query;
     let filtered = [...attendanceRecords];
 
@@ -3258,6 +3345,7 @@ System Administration • ${orgName}`;
     if (!req.currentUser) {
       return res.status(401).json({ error: 'Unauthorized: No session active.' });
     }
+    sweepUnclosedCheckIns();
     
     const targetUserId = req.currentUser.id;
     const targetTenantId = req.companyId || 'comp-001';
@@ -3285,6 +3373,15 @@ System Administration • ${orgName}`;
     );
 
     res.json(filtered);
+  });
+
+  // Manual 14-Hour Unclosed Check-In Sweep endpoint
+  app.post('/api/attendance/sweep-14h', (req: AuthenticatedRequest, res) => {
+    if (!isRequestOwner(req) && !hasRolePermission(req, 'can_manage_attendance')) {
+      return res.status(403).json({ error: 'Forbidden: Insufficient permission to trigger attendance sweep.' });
+    }
+    const result = sweepUnclosedCheckIns();
+    res.json({ success: true, ...result });
   });
 
   // POST /api/attendance/bulk-update & POST /api/attendance - Marks attendance & automatically recalculates monthly salary
@@ -3315,18 +3412,67 @@ System Administration • ${orgName}`;
       }
 
       const existingIdx = attendanceRecords.findIndex(a => a.userId === rec.userId && a.date === rec.date);
+      const existingRec = existingIdx >= 0 ? attendanceRecords[existingIdx] : undefined;
 
       if (isReset) {
         if (existingIdx >= 0) {
           attendanceRecords.splice(existingIdx, 1);
         }
       } else {
-        const recordId = rec.id || `att-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
+        const recordId = rec.id || existingRec?.id || `att-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
+        const nowIso = new Date().toISOString();
         const attendanceObj: Attendance = {
+          ...(existingRec || {}),
           ...rec,
           id: recordId,
           markedBy: req.currentUser ? req.currentUser.id : (rec.markedBy || 'usr-supervisor-1')
         };
+
+        const isCheckInOnly = (attendanceObj.status === 'Present' || attendanceObj.status === 'Half-Day')
+          && (Boolean(attendanceObj.checkInAt) || Boolean(attendanceObj.checkInTime))
+          && !attendanceObj.checkOutAt && !attendanceObj.checkOutTime;
+
+        const isCheckOut = Boolean(attendanceObj.checkOutAt) || Boolean(attendanceObj.checkOutTime);
+
+        if (isCheckInOnly) {
+          const checkInIso = attendanceObj.checkInAt || existingRec?.checkInAt || nowIso;
+          const checkInMs = Date.parse(checkInIso);
+          attendanceObj.checkInAt = !Number.isNaN(checkInMs) ? new Date(checkInMs).toISOString() : nowIso;
+          attendanceObj.autoAbsentAt = new Date(Date.parse(attendanceObj.checkInAt) + FOURTEEN_HOURS_MS).toISOString();
+        }
+
+        if (isCheckOut) {
+          const checkOutIso = attendanceObj.checkOutAt || nowIso;
+          attendanceObj.checkOutAt = checkOutIso;
+          if (attendanceObj.checkInAt) {
+            const diffHrs = (Date.parse(checkOutIso) - Date.parse(attendanceObj.checkInAt)) / (1000 * 60 * 60);
+            if (!Number.isNaN(diffHrs) && diffHrs >= 0) {
+              attendanceObj.shiftHours = Number(diffHrs.toFixed(2));
+            }
+          }
+          delete attendanceObj.autoAbsentAt;
+          if (attendanceObj.autoAbsentReason === 'MISSING_OUT_14H') {
+            delete attendanceObj.autoAbsentReason;
+          }
+        }
+
+        // Record Owner/Admin/Supervisor override log if overriding an auto-absent entry
+        if (existingRec?.autoAbsentReason === 'MISSING_OUT_14H' && attendanceObj.status !== 'Absent') {
+          const overrideEntry = {
+            by: req.currentUser?.id || 'system',
+            byName: req.currentUser?.name || req.userRole || 'Admin',
+            role: req.userRole || req.currentUser?.role || 'Admin',
+            at: nowIso,
+            previousStatus: existingRec.status,
+            newStatus: attendanceObj.status,
+            reason: (rec as any).overrideReason || attendanceObj.notes || 'Manual override of MISSING_OUT_14H auto-absent entry'
+          };
+          attendanceObj.overrideLog = [...(existingRec.overrideLog || []), overrideEntry];
+          delete attendanceObj.autoAbsentReason;
+          if (!isCheckInOnly) {
+            delete attendanceObj.autoAbsentAt;
+          }
+        }
 
         if (existingIdx >= 0) {
           attendanceRecords[existingIdx] = attendanceObj;
@@ -3371,8 +3517,148 @@ System Administration • ${orgName}`;
     });
   });
 
+  // 4b. Kafeel Iqama Renewal Email Dispatch & Persisted Logs
+  app.get('/api/kafeel/renewal-logs', (req: AuthenticatedRequest, res) => {
+    if (!req.currentUser || req.userRole === 'Labor') {
+      return res.status(403).json({ error: 'Forbidden: Only authorized staff/owners can view Kafeel renewal logs.' });
+    }
+    const filtered = isRequestOwner(req)
+      ? kafeelRenewalLogs
+      : kafeelRenewalLogs.filter(l => !l.companyId || l.companyId === (req.companyId || 'comp-001'));
+    res.json(filtered);
+  });
+
+  app.post('/api/kafeel/initiate-renewal', async (req: AuthenticatedRequest, res) => {
+    if (!req.currentUser || req.userRole === 'Labor') {
+      return res.status(403).json({ error: 'Forbidden: Only authorized staff/owners can initiate Kafeel renewals.' });
+    }
+
+    const { workerId, recipientEmail: overrideEmail, sponsorName: overrideSponsor, notes } = req.body || {};
+    if (!workerId) {
+      return res.status(400).json({ error: 'workerId is required to initiate Kafeel renewal.' });
+    }
+
+    const worker = users.find(u => u.id === workerId);
+    if (!worker) {
+      return res.status(404).json({ error: `Worker not found: ${workerId}` });
+    }
+
+    const matchedCompany = companies.find(c => c.id === worker.companyId) || companies[0];
+    const resolvedEmail = String(
+      overrideEmail ||
+      worker.sponsorEmail ||
+      matchedCompany?.contactEmail ||
+      matchedCompany?.adminEmail ||
+      ''
+    ).trim().toLowerCase();
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!resolvedEmail || !emailRegex.test(resolvedEmail)) {
+      const failLog: KafeelRenewalLog = {
+        id: `kfl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        companyId: worker.companyId || req.companyId || 'comp-001',
+        workerId: worker.id,
+        workerName: worker.name,
+        iqamaId: worker.iqamaId,
+        iqamaExpiry: worker.iqamaExpiry,
+        sponsorName: overrideSponsor || worker.sponsorName || matchedCompany?.name || 'Direct Hire',
+        recipientEmail: resolvedEmail || '(missing)',
+        initiatedBy: req.currentUser.id,
+        initiatedByName: req.currentUser.name,
+        timestamp: new Date().toISOString(),
+        status: 'FAILED',
+        error: 'No valid Kafeel/Company contact email linked to this worker.',
+        notes: notes ? String(notes).trim() : undefined
+      };
+      kafeelRenewalLogs.unshift(failLog);
+      saveDatabaseStateToDisk();
+      return res.status(400).json({
+        success: false,
+        error: 'No valid Kafeel/Company contact email is configured for this worker. Please enter a recipient email address.',
+        log: failLog
+      });
+    }
+
+    const sponsorDisplay = String(overrideSponsor || worker.sponsorName || matchedCompany?.name || 'Direct Company Sponsor').trim();
+    const companyDisplay = matchedCompany?.name || 'Company Workspace';
+    const subject = `Iqama Renewal Request — ${worker.name} (Iqama: ${worker.iqamaId || 'N/A'})`;
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #0f172a; color: #ffffff; padding: 20px;">
+          <h2 style="margin: 0; font-size: 18px;">Iqama Renewal Notice (Kafeel Request)</h2>
+          <p style="margin: 4px 0 0; font-size: 12px; color: #94a3b8;">${companyDisplay}</p>
+        </div>
+        <div style="padding: 20px; color: #1e293b; font-size: 14px; line-height: 1.5;">
+          <p>Dear <strong>${sponsorDisplay}</strong>,</p>
+          <p>This is an official request to initiate the <strong>Iqama renewal</strong> for the following worker:</p>
+          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px;">
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Worker Name</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${worker.name}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Worker ID</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace;">${worker.id}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Iqama Number</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace;">${worker.iqamaId || 'N/A'}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Expiry Date</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; color: #b45309;">${worker.iqamaExpiry || 'Not specified'}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Sponsor / Kafeel</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${sponsorDisplay}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Requested By</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${req.currentUser.name} (${req.userRole})</td></tr>
+          </table>
+          ${notes ? `<p style="background: #f8fafc; padding: 10px; border-left: 3px solid #6366f1;"><strong>Notes:</strong> ${String(notes).trim()}</p>` : ''}
+          <p style="font-size: 12px; color: #64748b; margin-top: 20px;">Please confirm receipt and proceed with renewal processing at your earliest convenience.</p>
+        </div>
+      </div>
+    `;
+
+    const mailRes = await sendEmail({
+      to: resolvedEmail,
+      subject,
+      html
+    });
+
+    const logStatus: KafeelRenewalLog['status'] = !mailRes.success
+      ? 'FAILED'
+      : mailRes.method === 'SIMULATION'
+        ? 'SIMULATED'
+        : 'SENT';
+
+    const logEntry: KafeelRenewalLog = {
+      id: `kfl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      companyId: worker.companyId || req.companyId || 'comp-001',
+      workerId: worker.id,
+      workerName: worker.name,
+      iqamaId: worker.iqamaId,
+      iqamaExpiry: worker.iqamaExpiry,
+      sponsorName: sponsorDisplay,
+      recipientEmail: resolvedEmail,
+      initiatedBy: req.currentUser.id,
+      initiatedByName: req.currentUser.name,
+      timestamp: new Date().toISOString(),
+      status: logStatus,
+      messageId: mailRes.messageId,
+      method: mailRes.method,
+      error: mailRes.error,
+      notes: notes ? String(notes).trim() : undefined
+    };
+
+    kafeelRenewalLogs.unshift(logEntry);
+    saveDatabaseStateToDisk();
+
+    if (!mailRes.success) {
+      return res.status(502).json({
+        success: false,
+        error: mailRes.error || 'Email service failed to dispatch Kafeel renewal notice.',
+        log: logEntry
+      });
+    }
+
+    res.json({
+      success: true,
+      log: logEntry,
+      message: logStatus === 'SIMULATED'
+        ? `Renewal request logged for ${resolvedEmail} (SIMULATION mode: BREVO_API_KEY not configured on server).`
+        : `Iqama renewal email sent to ${resolvedEmail} via Brevo.`
+    });
+  });
+
   // 5. Payroll Endpoints (Single-Tenant Dynamic Payroll Calculation)
   app.get('/api/payroll', (req: AuthenticatedRequest, res) => {
+    sweepUnclosedCheckIns();
     if (!isRequestOwner(req) && req.userRole !== 'Labor' && !hasRolePermission(req, 'can_view_payroll')) {
       return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_view_payroll) to view payroll records.' });
     }
@@ -4275,6 +4561,13 @@ System Administration • ${orgName}`;
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  // Run 14-hour unclosed check-in sweep on startup and every 5 minutes
+  sweepUnclosedCheckIns();
+  const sweepTimer = setInterval(() => {
+    sweepUnclosedCheckIns();
+  }, 5 * 60 * 1000);
+  if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 SiteLabor Express Backend Server running on http://0.0.0.0:${PORT}`);

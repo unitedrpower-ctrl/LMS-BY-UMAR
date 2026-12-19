@@ -67,12 +67,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     crNumber: string;
     address: string;
     contactPhone: string;
+    contactEmail: string;
     logoUrl: string;
   }>({
     name: tenantCompany?.name || '',
     crNumber: tenantCompany?.crNumber || '',
     address: tenantCompany?.address || '',
     contactPhone: tenantCompany?.contactPhone || '',
+    contactEmail: tenantCompany?.contactEmail || tenantCompany?.adminEmail || '',
     logoUrl: tenantCompany?.logoUrl || ''
   });
   const [isUploadingLogo, setIsUploadingLogo] = useState<boolean>(false);
@@ -106,6 +108,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         crNumber: tenantCompany.crNumber || '',
         address: tenantCompany.address || '',
         contactPhone: tenantCompany.contactPhone || '',
+        contactEmail: tenantCompany.contactEmail || tenantCompany.adminEmail || '',
         logoUrl: tenantCompany.logoUrl || ''
       });
     } else {
@@ -125,6 +128,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             crNumber: c.crNumber || '',
             address: c.address || '',
             contactPhone: c.contactPhone || '',
+            contactEmail: c.contactEmail || c.adminEmail || '',
             logoUrl: c.logoUrl || ''
           });
           onUpdateTenantCompany?.(c);
@@ -187,6 +191,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           crNumber: c.crNumber || '',
           address: c.address || '',
           contactPhone: c.contactPhone || '',
+          contactEmail: c.contactEmail || c.adminEmail || '',
           logoUrl: c.logoUrl || ''
         });
         setDirtyFlag(false);
@@ -452,6 +457,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </div>
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Official Company / Kafeel Contact Email (Iqama Renewals)</label>
+                <input
+                  type="email"
+                  value={companyForm.contactEmail}
+                  onChange={(e) => updateCompanyDraft({ contactEmail: e.target.value })}
+                  placeholder="hr@yourcompany.com"
+                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl font-mono text-indigo-700 focus:ring-2 focus:ring-indigo-500"
+                />
               </div>
               {companySaveError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs font-bold">

@@ -236,6 +236,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
       iqamaExpiry: editingUser.iqamaExpiry,
       iqamaDocUrl: editingUser.iqamaDocUrl,
       sponsorName: editingUser.sponsorName,
+      sponsorEmail: editingUser.sponsorEmail?.trim() || undefined,
       passportNumber: editingUser.passportNumber || `P${randomId}`,
       passportDocUrl: editingUser.passportDocUrl,
       contractDocUrl: editingUser.contractDocUrl,
@@ -635,6 +636,11 @@ export const UsersView: React.FC<UsersViewProps> = ({
                           {u.sponsorName && (
                             <div className="text-[10px] text-slate-500 font-medium">
                               <span className="text-slate-400">Kafeel/Sponsor:</span> {u.sponsorName}
+                              {u.sponsorEmail && (
+                                <span className="block text-indigo-600 font-mono truncate max-w-[180px]" title={u.sponsorEmail}>
+                                  {u.sponsorEmail}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -849,12 +855,69 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   <label className="block font-bold text-slate-700 mb-1">Sponsor Name / Kafeel *</label>
                   <input
                     type="text"
+                    list="known-kafeel-sponsors"
                     placeholder="e.g. Direct Company Sponsor"
                     value={editingUser.sponsorName || ''}
-                    onChange={(e) => setEditingUser({ ...editingUser, sponsorName: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const matchedTenant = tenantCompany && val.trim().toLowerCase() === tenantCompany.name.trim().toLowerCase();
+                      const matchedWorker = users.find(
+                        (w) => w.sponsorName && w.sponsorEmail && w.sponsorName.trim().toLowerCase() === val.trim().toLowerCase()
+                      );
+                      const autoEmail = matchedTenant
+                        ? (tenantCompany.contactEmail || tenantCompany.adminEmail || '')
+                        : (matchedWorker?.sponsorEmail || '');
+                      setEditingUser((prev) => ({
+                        ...prev,
+                        sponsorName: val,
+                        sponsorEmail: autoEmail || prev.sponsorEmail || ''
+                      }));
+                    }}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                   />
+                  <datalist id="known-kafeel-sponsors">
+                    {tenantCompany?.name && <option value={tenantCompany.name} />}
+                    {Array.from(
+                      new Set(users.map((w) => w.sponsorName).filter((s): s is string => Boolean(s)))
+                    ).map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Linked Kafeel / Company Contact Email
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    placeholder="kafeel-hr@company.com (auto-fills from selected company)"
+                    value={editingUser.sponsorEmail || ''}
+                    onChange={(e) => setEditingUser({ ...editingUser, sponsorEmail: e.target.value })}
+                    className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono text-indigo-700"
+                  />
+                  {(tenantCompany?.contactEmail || tenantCompany?.adminEmail) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingUser((prev) => ({
+                          ...prev,
+                          sponsorName: prev.sponsorName || tenantCompany.name,
+                          sponsorEmail: tenantCompany.contactEmail || tenantCompany.adminEmail || ''
+                        }))
+                      }
+                      className="px-2.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                      title="Use linked company contact email"
+                    >
+                      Use Company Email
+                    </button>
+                  )}
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Auto-populated when a matching company/sponsor is chosen. You can manually override this email for Iqama renewal notices.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-2">

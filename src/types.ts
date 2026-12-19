@@ -21,6 +21,7 @@ export interface Company {
   status: CompanyStatus;
   pricePaidSar: number;
   contactPhone?: string;
+  contactEmail?: string;
   isDemo?: boolean;
   invitationToken?: string;
   createdAt: string;
@@ -88,6 +89,7 @@ export interface User {
   passportDocUrl?: string; // Cloudinary CDN URL for Passport PDF/Scan
   contractDocUrl?: string; // Cloudinary CDN URL for Employment Contract
   sponsorName?: string; // Kafeel / Third-party Agency Name
+  sponsorEmail?: string; // Linked Kafeel / Company Contact Email for Iqama renewal
   loginSerial?: string;
   loginPassword?: string;
   bankName?: string;
@@ -126,6 +128,39 @@ export interface Attendance {
   isFridayOvertime?: boolean; // Worked on Friday
   checkInTime?: string; // HH:mm:ss check-in timestamp
   checkOutTime?: string; // HH:mm:ss check-out timestamp
+  checkInAt?: string; // ISO timestamp for check-in
+  checkOutAt?: string; // ISO timestamp for check-out
+  autoAbsentAt?: string; // ISO timestamp (checkInAt + 14h)
+  autoAbsentReason?: string; // e.g., 'MISSING_OUT_14H'
+  shiftHours?: number; // Computed shift hours when OUT scan recorded
+  overrideLog?: Array<{
+    by: string;
+    byName?: string;
+    role?: string;
+    at: string;
+    previousStatus?: AttendanceStatus;
+    newStatus: AttendanceStatus;
+    reason?: string;
+  }>;
+}
+
+export interface KafeelRenewalLog {
+  id: string;
+  companyId?: string;
+  workerId: string;
+  workerName: string;
+  iqamaId?: string;
+  iqamaExpiry?: string;
+  sponsorName?: string;
+  recipientEmail: string;
+  initiatedBy: string;
+  initiatedByName?: string;
+  timestamp: string;
+  status: 'SENT' | 'SIMULATED' | 'FAILED';
+  messageId?: string;
+  method?: string;
+  error?: string;
+  notes?: string;
 }
 
 export interface GovHoliday {

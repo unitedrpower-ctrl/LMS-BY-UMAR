@@ -1535,11 +1535,27 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         className="w-10 h-10 rounded-full object-cover border border-slate-200"
                       />
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="text-sm font-bold text-slate-900">{lab.name}</h4>
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold text-[10px] border border-slate-200">
                             {lab.sponsorName || 'Direct Hire'}
                           </span>
+                          {draftAttendance[lab.id]?.autoAbsentReason === 'MISSING_OUT_14H' && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 font-bold text-[10px]"
+                              title="Automatically marked Absent after 14h without an OUT scan. Change status and save to override (logged)."
+                            >
+                              AUTO-ABSENT (14h)
+                            </span>
+                          )}
+                          {(draftAttendance[lab.id]?.overrideLog?.length || 0) > 0 && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold text-[10px]"
+                              title={`Overridden ${draftAttendance[lab.id]?.overrideLog?.length} time(s)`}
+                            >
+                              Overridden ({draftAttendance[lab.id]?.overrideLog?.length})
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500">
                           {lab.designation || 'Laborer'} • Iqama: <span className="font-mono font-semibold text-slate-800">{lab.iqamaId || 'N/A'}</span> • Rate: <span className="font-semibold text-slate-700">${lab.dailyRate}/day</span>

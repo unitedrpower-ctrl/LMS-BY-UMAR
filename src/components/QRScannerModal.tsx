@@ -18,7 +18,8 @@ import {
   Flashlight,
   ArrowRight,
   ShieldCheck,
-  Check
+  Check,
+  Keyboard
 } from 'lucide-react';
 
 interface QRScannerModalProps {
@@ -54,6 +55,12 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
   const [hasTorch, setHasTorch] = useState<boolean>(false);
   const [torchOn, setTorchOn] = useState<boolean>(false);
   const [scanDirection, setScanDirection] = useState<'IN' | 'OUT'>('IN');
+  const [scannerMode, setScannerMode] = useState<'camera' | 'usb'>('camera');
+  const [usbInput, setUsbInput] = useState<string>('');
+  const [usbNotice, setUsbNotice] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+  const usbInputRef = useRef<HTMLInputElement>(null);
+  const lastScanRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
+  const keyBufferRef = useRef<{ value: string; lastTime: number }>({ value: '', lastTime: 0 });
 
   // Scanned Worker Details State
   const [scannedWorker, setScannedWorker] = useState<User | null>(null);
@@ -66,21 +73,21 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
   const todayStr = new Date().toISOString().split('T')[0];
 
-  // Web Audio API beep
-  const playBeep = useCallback(() => {
+  // Web Audio API feedback (success vs error/duplicate tone)
+  const playBeep = useCallback((kind: 'success' | 'error' = 'success') => {
     if (!soundEnabled) return;
     try {
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, audioCtx.currentTime); // A5 note
-      gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.18);
+      osc.type = kind === 'success' ? 'sine' : 'sawtooth';
+      osc.frequency.setValueAtTime(kind === 'success' ? 880 : 220, audioCtx.currentTime);
+      gain.gain.setValueAtTime(kind === 'success' ? 0.2 : 0.14, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + (kind === 'success' ? 0.18 : 0.28));
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start();
-      osc.stop(audioCtx.currentTime + 0.2);
+      osc.stop(audioCtx.currentTime + (kind === 'success' ? 0.2 : 0.3));
     } catch {
       // AudioContext not allowed or unsupported
     }
@@ -100,10 +107,25 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     setTorchOn(false);
   }, []);
 
-  // Handle parsed worker ID and match with user database
-  const handleDecodedData = useCallback((decodedText: string) => {
-    if (!decodedText) return;
-    playBeep();
+  // Handle parsed worker ID and match with user database (with duplicate-scan protection)
+  const handleDecodedData = useCallback((decodedText: string, source: 'camera' | 'usb' = 'camera') => {
+    const cleanText = (decodedText || '').trim();
+    if (!cleanText) return;
+
+    // Duplicate-scan protection (3-second cooldown for identical payloads)
+    const now = Date.now();
+    if (lastScanRef.current.code === cleanText && now - lastScanRef.current.at < 3000) {
+      playBeep('error');
+      const dupMsg = `Duplicate scan ignored (already scanned within 3s): "${cleanText.substring(0, 28)}"`;
+      if (source === 'usb') {
+        setUsbNotice({ type: 'warning', text: dupMsg });
+      } else {
+        setCameraError(dupMsg);
+      }
+      return;
+    }
+    lastScanRef.current = { code: cleanText, at: now };
+
     if (navigator.vibrate) {
       try {
         navigator.vibrate(120);
@@ -112,19 +134,22 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
       }
     }
 
-    setScannedPayloadRaw(decodedText);
+    setScannedPayloadRaw(cleanText);
     let matchedUser: User | undefined;
 
     // Try parsing as JSON first
     try {
-      const parsed = JSON.parse(decodedText);
+      const parsed = JSON.parse(cleanText);
       if (parsed && typeof parsed === 'object') {
         const candidateId = parsed.userId || parsed.id;
         if (candidateId) {
           matchedUser = users.find((u) => u.id === candidateId);
         }
         if (!matchedUser && parsed.iqamaId) {
-          matchedUser = users.find((u) => u.iqamaId === parsed.iqamaId);
+          matchedUser = users.find((u) => u.iqamaId === String(parsed.iqamaId));
+        }
+        if (!matchedUser && parsed.loginSerial) {
+          matchedUser = users.find((u) => u.loginSerial?.toLowerCase() === String(parsed.loginSerial).toLowerCase());
         }
         if (!matchedUser && parsed.name) {
           matchedUser = users.find(
@@ -133,8 +158,8 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
         }
       }
     } catch {
-      // Not JSON, check raw strings like WORKER:usr-1 or usr-1
-      let rawId = decodedText.trim();
+      // Plain barcode or raw string like WORKER:usr-1, EMP-1234, Iqama ID, email
+      let rawId = cleanText;
       if (rawId.startsWith('WORKER:')) {
         rawId = rawId.replace('WORKER:', '').trim();
       }
@@ -142,23 +167,42 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
         (u) =>
           u.id === rawId ||
           u.iqamaId === rawId ||
+          (u.loginSerial && u.loginSerial.toLowerCase() === rawId.toLowerCase()) ||
           u.email.toLowerCase() === rawId.toLowerCase()
       );
     }
 
     if (matchedUser) {
+      playBeep('success');
       setScannedWorker(matchedUser);
       setSelectedSiteId(matchedUser.siteId || currentUser.siteId || sites[0]?.id || '');
       setCameraError(null);
+      setUsbNotice({
+        type: 'success',
+        text: `Matched ${matchedUser.name} (${matchedUser.loginSerial || matchedUser.id}) — Ready for ${scanDirection}`
+      });
 
-      // If Auto-Mark is enabled, automatically mark Present!
-      if (autoMarkPresent) {
-        handleQuickMark(matchedUser, 'Present', 0, 'Auto-marked via QR Scanner');
+      // If Auto-Mark is enabled (or USB scanner instant punch), automatically record IN/OUT
+      if (autoMarkPresent || source === 'usb') {
+        handleQuickMark(
+          matchedUser,
+          'Present',
+          0,
+          source === 'usb'
+            ? `Scanned via USB/Keyboard Scanner (${scanDirection})`
+            : 'Auto-marked via QR Scanner'
+        );
       }
     } else {
-      setCameraError(`Unrecognized QR code or worker not found in system: "${decodedText.substring(0, 30)}..."`);
+      playBeep('error');
+      const notFoundMsg = `Unrecognized QR/barcode or worker not found: "${cleanText.substring(0, 32)}"`;
+      if (source === 'usb') {
+        setUsbNotice({ type: 'error', text: notFoundMsg });
+      } else {
+        setCameraError(notFoundMsg);
+      }
     }
-  }, [users, currentUser, sites, autoMarkPresent, playBeep]);
+  }, [users, currentUser, sites, autoMarkPresent, playBeep, scanDirection]);
 
   // Frame processing loop
   const tick = useCallback(() => {
@@ -294,21 +338,66 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     e.target.value = '';
   };
 
-  // Effect to manage camera on open/close
+  // Effect to manage camera on open/close and scannerMode switches
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && scannerMode === 'camera') {
       startCamera();
     } else {
       stopCamera();
+    }
+    if (!isOpen) {
       setScannedWorker(null);
       setScannedPayloadRaw(null);
       setMarkingSuccess(null);
       setCameraError(null);
+      setUsbNotice(null);
+      setUsbInput('');
     }
     return () => {
       stopCamera();
     };
-  }, [isOpen, startCamera, stopCamera]);
+  }, [isOpen, scannerMode, startCamera, stopCamera]);
+
+  // HID Wedge / USB Keyboard Scanner Mode global listener
+  useEffect(() => {
+    if (!isOpen || scannerMode !== 'usb') return;
+    setTimeout(() => usbInputRef.current?.focus(), 60);
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      const active = document.activeElement;
+      const isDedicatedInput = active === usbInputRef.current;
+      const isOtherEditable =
+        active &&
+        !isDedicatedInput &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT');
+      if (isOtherEditable || isDedicatedInput) return;
+
+      const now = Date.now();
+      if (e.key === 'Enter') {
+        const buffered = keyBufferRef.current.value.trim();
+        keyBufferRef.current = { value: '', lastTime: 0 };
+        if (buffered.length >= 2) {
+          e.preventDefault();
+          handleDecodedData(buffered, 'usb');
+          setUsbInput('');
+        }
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // HID scanners send rapid keystrokes (<80ms apart); reset buffer if human pause
+        if (now - keyBufferRef.current.lastTime > 120) {
+          keyBufferRef.current.value = e.key;
+        } else {
+          keyBufferRef.current.value += e.key;
+        }
+        keyBufferRef.current.lastTime = now;
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [isOpen, scannerMode, handleDecodedData]);
 
   // Save attendance record
   const handleQuickMark = async (
@@ -318,13 +407,19 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     notes: string = ''
   ) => {
     setIsSaving(true);
-    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const nowTime = nowDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const fourteenHoursLaterIso = new Date(nowDate.getTime() + 14 * 60 * 60 * 1000).toISOString();
     const existingRec = attendance.find(
       (a) => a.userId === worker.id && a.date === todayStr
     );
 
     let record: Attendance;
     if (scanDirection === 'IN') {
+      const checkInIso = existingRec?.checkInAt && existingRec?.status !== 'Absent'
+        ? existingRec.checkInAt
+        : nowIso;
       record = {
         id: existingRec?.id || `att-${worker.id}-${todayStr}`,
         companyId: currentUser.companyId || worker.companyId,
@@ -333,24 +428,33 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
         date: todayStr,
         status: status,
         markedBy: currentUser.id,
-        checkInTime: existingRec?.checkInTime || nowTime,
+        checkInTime: existingRec?.checkInTime && existingRec?.status !== 'Absent' ? existingRec.checkInTime : nowTime,
+        checkInAt: checkInIso,
+        autoAbsentAt: new Date(Date.parse(checkInIso) + 14 * 60 * 60 * 1000).toISOString() || fourteenHoursLaterIso,
         overtimeHours: ot,
-        isFridayOvertime: new Date().getDay() === 5 && ot > 0,
+        isFridayOvertime: nowDate.getDay() === 5 && ot > 0,
         notes: notes || `QR Check-In at ${nowTime} by ${currentUser.name}`
       };
     } else {
+      const checkInAt = existingRec?.checkInAt;
+      const computedShiftHours = checkInAt
+        ? Math.max(0, Number(((nowDate.getTime() - Date.parse(checkInAt)) / (1000 * 60 * 60)).toFixed(2)))
+        : existingRec?.shiftHours;
       record = {
         id: existingRec?.id || `att-${worker.id}-${todayStr}`,
         companyId: currentUser.companyId || worker.companyId,
         userId: worker.id,
         siteId: selectedSiteId || worker.siteId || sites[0]?.id || 'site-central',
         date: todayStr,
-        status: existingRec?.status || 'Present',
+        status: existingRec?.status === 'Half-Day' ? 'Half-Day' : 'Present',
         markedBy: currentUser.id,
         checkInTime: existingRec?.checkInTime || '08:00 AM',
+        checkInAt: existingRec?.checkInAt,
         checkOutTime: nowTime,
+        checkOutAt: nowIso,
+        shiftHours: computedShiftHours,
         overtimeHours: ot || existingRec?.overtimeHours || 0,
-        isFridayOvertime: new Date().getDay() === 5,
+        isFridayOvertime: nowDate.getDay() === 5,
         notes: notes || `QR Check-Out at ${nowTime} by ${currentUser.name}`
       };
     }
@@ -359,8 +463,8 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
       await onMarkAttendance([record]);
       setMarkingSuccess(
         scanDirection === 'IN'
-          ? `✓ ${worker.name} successfully checked IN at ${nowTime}!`
-          : `✓ ${worker.name} successfully checked OUT at ${nowTime}!`
+          ? `✓ ${worker.name} checked IN at ${nowTime} (OUT due within 14h).`
+          : `✓ ${worker.name} checked OUT at ${nowTime}${record.shiftHours !== undefined ? ` (${record.shiftHours}h shift)` : ''}.`
       );
     } catch (err: any) {
       console.warn('Attendance save warning:', err);
@@ -389,9 +493,14 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     setScannedPayloadRaw(null);
     setMarkingSuccess(null);
     setCameraError(null);
+    setUsbNotice(null);
     setOvertimeHours(0);
-    setAttendanceNotes('Scanned via Mobile Camera QR');
-    startCamera();
+    setAttendanceNotes(scannerMode === 'usb' ? 'Scanned via USB/Keyboard Scanner' : 'Scanned via Mobile Camera QR');
+    if (scannerMode === 'camera') {
+      startCamera();
+    } else {
+      setTimeout(() => usbInputRef.current?.focus(), 40);
+    }
   };
 
   if (!isOpen) return null;
@@ -469,8 +578,109 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
             </button>
           </div>
 
-          {/* CAMERA VIEWFINDER (when no worker is selected or continuous scan) */}
-          {!scannedWorker && (
+          {/* Scanner Input Mode Toggle: Mobile Camera vs Desktop USB / Keyboard Scanner */}
+          <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setScannerMode('camera');
+                setUsbNotice(null);
+              }}
+              className={`py-2 px-3 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                scannerMode === 'camera'
+                  ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>Mobile Camera QR</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setScannerMode('usb');
+                setCameraError(null);
+                setTimeout(() => usbInputRef.current?.focus(), 60);
+              }}
+              className={`py-2 px-3 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                scannerMode === 'usb'
+                  ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>USB / Keyboard Scanner</span>
+            </button>
+          </div>
+
+          {/* USB / HID WEDGE SCANNER PANEL */}
+          {scannerMode === 'usb' && (
+            <div className="bg-slate-950 text-white rounded-2xl p-4 border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs font-bold text-indigo-300">
+                  <Keyboard className="w-4 h-4 text-emerald-400" />
+                  <span>Desktop USB / Barcode / QR Wedge Listener Active</span>
+                </div>
+                <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full text-[10px] font-bold">
+                  Mode: {scanDirection}
+                </span>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (usbInput.trim()) {
+                    handleDecodedData(usbInput.trim(), 'usb');
+                    setUsbInput('');
+                  }
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  ref={usbInputRef}
+                  type="text"
+                  autoFocus
+                  value={usbInput}
+                  onChange={(e) => setUsbInput(e.target.value)}
+                  placeholder="Scan barcode/QR or type Worker ID / Iqama / Serial + Enter..."
+                  className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                    scanDirection === 'IN'
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      : 'bg-amber-600 hover:bg-amber-500 text-white'
+                  }`}
+                >
+                  Submit {scanDirection}
+                </button>
+              </form>
+              <p className="text-[11px] text-slate-400">
+                Accepts JSON QR payloads, <code className="text-slate-200">WORKER:id</code>, plain Worker ID, Iqama ID, or Login Serial ending with Enter. Includes 3s duplicate-scan protection.
+              </p>
+              {usbNotice && (
+                <div
+                  className={`p-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                    usbNotice.type === 'success'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : usbNotice.type === 'warning'
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                  }`}
+                >
+                  {usbNotice.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{usbNotice.text}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* CAMERA VIEWFINDER (when camera mode active and no worker is selected) */}
+          {scannerMode === 'camera' && !scannedWorker && (
             <div className="space-y-3">
               <div className="relative w-full aspect-4/3 sm:aspect-16/10 bg-slate-950 rounded-2xl overflow-hidden shadow-inner border border-slate-800 flex items-center justify-center">
                 <video
@@ -664,6 +874,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
                       }`}>
                         Current: {existingTodayAttendance.status}
                         {existingTodayAttendance.checkInTime && ` (${existingTodayAttendance.checkInTime})`}
+                        {existingTodayAttendance.autoAbsentReason === 'MISSING_OUT_14H' && ' • MISSING_OUT_14H'}
                       </span>
                     ) : (
                       <span className="px-2.5 py-1 bg-slate-800 text-slate-400 rounded-full text-xs font-semibold">
