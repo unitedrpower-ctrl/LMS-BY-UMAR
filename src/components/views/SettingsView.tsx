@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { UserAvatar } from '../UserAvatar';
 import { 
   Settings as SettingsIcon, 
@@ -77,8 +77,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   });
   const [isUploadingLogo, setIsUploadingLogo] = useState<boolean>(false);
   const [isSavingCompany, setIsSavingCompany] = useState<boolean>(false);
+  const [isCompanyDirty, setIsCompanyDirty] = useState<boolean>(false);
+  const [companySaveError, setCompanySaveError] = useState<string | null>(null);
+
+  const isCompanyDirtyRef = useRef<boolean>(false);
+  const isSavingCompanyRef = useRef<boolean>(false);
+  const isUploadingLogoRef = useRef<boolean>(false);
+
+  const setDirtyFlag = (dirty: boolean) => {
+    isCompanyDirtyRef.current = dirty;
+    setIsCompanyDirty(dirty);
+  };
+
+  const updateCompanyDraft = (patch: Partial<typeof companyForm>) => {
+    setDirtyFlag(true);
+    setCompanyForm(prev => ({ ...prev, ...patch }));
+  };
 
   useEffect(() => {
+    if (isCompanyDirtyRef.current || isSavingCompanyRef.current || isUploadingLogoRef.current) {
+      return;
+    }
+
+    let cancelled = false;
     if (tenantCompany) {
       setCompanyForm({
         name: tenantCompany.name || '',
@@ -89,6 +110,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
     } else {
       getTenantCompanyApi(currentUser).then(data => {
+        if (
+          cancelled ||
+          isCompanyDirtyRef.current ||
+          isSavingCompanyRef.current ||
+          isUploadingLogoRef.current
+        ) {
+          return;
+        }
         if (data && data.company) {
           const c = data.company;
           setCompanyForm({
@@ -102,52 +131,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       }).catch(() => {});
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [tenantCompany, currentUser]);
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Instant local preview
+    setCompanySaveError(null);
+    setDirtyFlag(true);
+    isUploadingLogoRef.current = true;
+    setIsUploadingLogo(true);
+
+    let uploadResolvedWithUrl = false;
+
+    // Instant local preview (only applied if upload hasn't already returned a server URL)
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCompanyForm(prev => ({ ...prev, logoUrl: reader.result as string }));
+      if (!uploadResolvedWithUrl && typeof reader.result === 'string') {
+        updateCompanyDraft({ logoUrl: reader.result });
       }
     };
     reader.readAsDataURL(file);
 
     try {
-      setIsUploadingLogo(true);
       const res = await uploadCompanyLogoApi(file, currentUser);
       if (res && res.url) {
-        setCompanyForm(prev => ({ ...prev, logoUrl: res.url }));
-        setSavedSuccessMessage('Company logo uploaded successfully!');
+        uploadResolvedWithUrl = true;
+        updateCompanyDraft({ logoUrl: res.url });
+        setSavedSuccessMessage('Company logo uploaded! Click Save to persist across reloads.');
         setTimeout(() => setSavedSuccessMessage(null), 3000);
       }
     } catch (err: any) {
-      console.warn("Logo upload failed:", err.message);
+      setCompanySaveError(err.message || 'Logo upload failed. Local preview retained.');
     } finally {
+      isUploadingLogoRef.current = false;
       setIsUploadingLogo(false);
     }
   };
 
-  const [companySaveError, setCompanySaveError] = useState<string | null>(null);
-
   const handleSaveCompanySettings = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     try {
+      isSavingCompanyRef.current = true;
       setIsSavingCompany(true);
       setCompanySaveError(null);
       const res = await updateTenantCompanySettingsApi(companyForm, currentUser);
-      if (res && res.company && onUpdateTenantCompany) {
-        onUpdateTenantCompany(res.company);
+      if (res && res.company) {
+        const c = res.company;
+        setCompanyForm({
+          name: c.name || '',
+          crNumber: c.crNumber || '',
+          address: c.address || '',
+          contactPhone: c.contactPhone || '',
+          logoUrl: c.logoUrl || ''
+        });
+        setDirtyFlag(false);
+        onUpdateTenantCompany?.(c);
+      } else {
+        setDirtyFlag(false);
       }
       setSavedSuccessMessage('Company Settings, CR & Branding updated and synced across all views!');
       setTimeout(() => setSavedSuccessMessage(null), 3500);
     } catch (err: any) {
       setCompanySaveError(err.message || 'Failed to save company settings');
     } finally {
+      isSavingCompanyRef.current = false;
       setIsSavingCompany(false);
     }
   };
@@ -350,7 +402,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="text"
                     required
                     value={companyForm.name}
-                    onChange={(e) => setCompanyForm({ ...companyForm, name: e.target.value })}
+                    onChange={(e) => updateCompanyDraft({ name: e.target.value })}
                     placeholder="Enter your registered company legal name"
                     className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl font-medium text-slate-900 focus:ring-2 focus:ring-indigo-500"
                   />
@@ -364,7 +416,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       required
                       value={companyForm.crNumber}
-                      onChange={(e) => setCompanyForm({ ...companyForm, crNumber: e.target.value })}
+                      onChange={(e) => updateCompanyDraft({ crNumber: e.target.value })}
                       placeholder="Enter CR number"
                       className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl font-mono font-bold text-indigo-700 focus:ring-2 focus:ring-indigo-500"
                     />
@@ -380,7 +432,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <input
                       type="text"
                       value={companyForm.address}
-                      onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })}
+                      onChange={(e) => updateCompanyDraft({ address: e.target.value })}
                       placeholder="Enter company HQ street, city, country"
                       className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl font-medium text-slate-800 focus:ring-2 focus:ring-indigo-500"
                     />
@@ -394,7 +446,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <input
                       type="text"
                       value={companyForm.contactPhone}
-                      onChange={(e) => setCompanyForm({ ...companyForm, contactPhone: e.target.value })}
+                      onChange={(e) => updateCompanyDraft({ contactPhone: e.target.value })}
                       placeholder="Enter official contact phone"
                       className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl font-medium text-slate-800 focus:ring-2 focus:ring-indigo-500"
                     />
@@ -440,7 +492,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {companyForm.logoUrl && (
                         <button
                           type="button"
-                          onClick={() => setCompanyForm({ ...companyForm, logoUrl: '' })}
+                          onClick={() => updateCompanyDraft({ logoUrl: '' })}
                           className="px-2.5 py-2 text-rose-600 hover:bg-rose-50 rounded-xl text-xs font-semibold cursor-pointer"
                         >
                           Remove
