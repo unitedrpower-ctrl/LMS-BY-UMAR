@@ -316,6 +316,7 @@ export default function App() {
   const hasPrivilege = (privilege: RolePrivilegeKey): boolean => {
     if (!currentUser) return false;
     if (isOwnerUser) return true;
+    if (currentUser.role === 'Labor') return false;
     return Boolean(permissionsMatrix[currentUser.role]?.[privilege]);
   };
 
@@ -327,6 +328,17 @@ export default function App() {
     const roleCanAddStaff = isOwnerUser || Boolean(permissionsMatrix[currentUser.role]?.can_add_staff_workers);
 
     if (currentUser.role === 'Labor') {
+      const pathLower = (window.location.pathname || '').toLowerCase();
+      if (
+        pathLower.includes('/scan') ||
+        pathLower.includes('/scanner') ||
+        pathLower.includes('/check-in') ||
+        pathLower.includes('/check-out')
+      ) {
+        window.history.replaceState({}, '', '/');
+        setActiveTab('dashboard');
+        return;
+      }
       const allowedLaborTabs = ['dashboard', 'attendance', 'payroll', 'complaints', 'notices', 'security'];
       if (!allowedLaborTabs.includes(activeTab)) {
         setActiveTab('dashboard');

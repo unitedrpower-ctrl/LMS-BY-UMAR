@@ -255,21 +255,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {currentUser.role === 'Labor' ? (
           <div className="flex flex-wrap items-center gap-2">
             <button
-              id="btn-labor-scan-qr"
-              onClick={() => setIsQRScannerOpen(true)}
-              className="px-3.5 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-amber-500/20 hover:shadow-amber-500/30 transition-all cursor-pointer transform hover:-translate-y-0.5"
-              title="Scan QR to Check In / Out"
-            >
-              <QrCode className="w-4 h-4 text-slate-950 font-bold" />
-              Scan QR (Check In)
-            </button>
-            <button
               id="btn-labor-my-qr"
               onClick={() => setMyWorkerQRModalOpen(true)}
-              className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-              title="View & Present My Attendance QR Code"
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              title="View & Download My Attendance QR Badge"
             >
-              <Camera className="w-4 h-4 text-amber-300" />
+              <QrCode className="w-4 h-4 text-amber-300" />
               My QR Badge
             </button>
           </div>
@@ -860,23 +851,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* QR Attendance Scanner Modal */}
-      <QRScannerModal
-        isOpen={isQRScannerOpen}
-        onClose={() => setIsQRScannerOpen(false)}
-        users={users}
-        sites={sites}
-        attendance={attendance}
-        currentUser={currentUser}
-        onMarkAttendance={async (records) => {
-          if (onSaveAttendance) {
-            await onSaveAttendance(records);
-          }
-          if (onRefreshAttendance) {
-            await onRefreshAttendance();
-          }
-        }}
-      />
+      {/* QR Attendance Scanner Modal (Strictly hidden from Labor/Worker role) */}
+      {currentUser.role !== 'Labor' && (currentUser.role === 'Owner' || canManageAttendance) && (
+        <QRScannerModal
+          isOpen={isQRScannerOpen}
+          onClose={() => setIsQRScannerOpen(false)}
+          users={users}
+          sites={sites}
+          attendance={attendance}
+          currentUser={currentUser}
+          onMarkAttendance={async (records) => {
+            if (onSaveAttendance) {
+              await onSaveAttendance(records);
+            }
+            if (onRefreshAttendance) {
+              await onRefreshAttendance();
+            }
+          }}
+        />
+      )}
 
       {/* Laborer's Own Worker Attendance QR Badge Modal */}
       {myWorkerQRModalOpen && (

@@ -109,6 +109,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
   // Handle parsed worker ID and match with user database (with duplicate-scan protection)
   const handleDecodedData = useCallback((decodedText: string, source: 'camera' | 'usb' = 'camera') => {
+    if (currentUser.role === 'Labor') return;
     const cleanText = (decodedText || '').trim();
     if (!cleanText) return;
 
@@ -340,6 +341,10 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
 
   // Effect to manage camera on open/close and scannerMode switches
   useEffect(() => {
+    if (currentUser.role === 'Labor') {
+      stopCamera();
+      return;
+    }
     if (isOpen && scannerMode === 'camera') {
       startCamera();
     } else {
@@ -356,11 +361,11 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     return () => {
       stopCamera();
     };
-  }, [isOpen, scannerMode, startCamera, stopCamera]);
+  }, [isOpen, scannerMode, startCamera, stopCamera, currentUser.role]);
 
   // HID Wedge / USB Keyboard Scanner Mode global listener
   useEffect(() => {
-    if (!isOpen || scannerMode !== 'usb') return;
+    if (!isOpen || scannerMode !== 'usb' || currentUser.role === 'Labor') return;
     setTimeout(() => usbInputRef.current?.focus(), 60);
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -503,7 +508,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || currentUser.role === 'Labor') return null;
 
   // Check today's existing status for the scanned worker
   const existingTodayAttendance = scannedWorker

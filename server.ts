@@ -1224,6 +1224,8 @@ const isRequestOwner = (req: AuthenticatedRequest): boolean => {
 const hasRolePermission = (req: AuthenticatedRequest, privilege: RolePrivilegeKey): boolean => {
   if (isRequestOwner(req)) return true;
   const role: UserRole = (req.currentUser?.role || req.userRole || 'Labor') as UserRole;
+  // Security invariant: Worker/Labor accounts can never hold admin/management privileges
+  if (role === 'Labor') return false;
   const perms = rolePermissionsMatrix[role];
   if (!perms) return false;
   return Boolean(perms[privilege]);
@@ -3375,10 +3377,24 @@ System Administration • ${orgName}`;
     res.json(filtered);
   });
 
+  // Explicit 403 Authorization Guard for QR scan / check-in / check-out paths
+  app.all(['/api/attendance/scan', '/api/attendance/check-in', '/api/attendance/check-out'], (req: AuthenticatedRequest, res) => {
+    const effectiveRole = req.currentUser?.role || req.userRole;
+    if (effectiveRole === 'Labor' || !hasRolePermission(req, 'can_manage_attendance')) {
+      return res.status(403).json({
+        error: '403 Forbidden: Worker/Labor accounts are not authorized to scan QR codes or submit check-in/check-out.'
+      });
+    }
+    return res.status(400).json({
+      error: 'Use POST /api/attendance with authorized supervisor/admin credentials to record attendance scans.'
+    });
+  });
+
   // Manual 14-Hour Unclosed Check-In Sweep endpoint
   app.post('/api/attendance/sweep-14h', (req: AuthenticatedRequest, res) => {
-    if (!isRequestOwner(req) && !hasRolePermission(req, 'can_manage_attendance')) {
-      return res.status(403).json({ error: 'Forbidden: Insufficient permission to trigger attendance sweep.' });
+    const effectiveRole = req.currentUser?.role || req.userRole;
+    if (effectiveRole === 'Labor' || (!isRequestOwner(req) && !hasRolePermission(req, 'can_manage_attendance'))) {
+      return res.status(403).json({ error: '403 Forbidden: Insufficient permission to trigger attendance sweep.' });
     }
     const result = sweepUnclosedCheckIns();
     res.json({ success: true, ...result });
@@ -3386,6 +3402,10 @@ System Administration • ${orgName}`;
 
   // POST /api/attendance/bulk-update & POST /api/attendance - Marks attendance & automatically recalculates monthly salary
   app.post(['/api/attendance/bulk-update', '/api/attendance'], (req: AuthenticatedRequest, res) => {
+    const effectiveRole = req.currentUser?.role || req.userRole;
+    if (effectiveRole === 'Labor') {
+      return res.status(403).json({ error: '403 Forbidden: Worker/Labor accounts are not permitted to submit attendance scans or check-in/check-out.' });
+    }
     // RBAC Check: Enforced via Access Control Matrix
     if (!hasRolePermission(req, 'can_manage_attendance')) {
       return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_manage_attendance) to mark or modify attendance.' });
@@ -3760,8 +3780,9 @@ System Administration • ${orgName}`;
 
   // Permanently Delete Attendance Record (Hard Delete)
   app.delete('/api/attendance/:id', (req: AuthenticatedRequest, res) => {
-    if (!hasRolePermission(req, 'can_manage_attendance')) {
-      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_manage_attendance) to delete attendance records.' });
+    const effectiveRole = req.currentUser?.role || req.userRole;
+    if (effectiveRole === 'Labor' || !hasRolePermission(req, 'can_manage_attendance')) {
+      return res.status(403).json({ error: '403 Forbidden: You do not have permission (can_manage_attendance) to delete attendance records.' });
     }
     const { id } = req.params;
     const idx = attendanceRecords.findIndex(a => a.id === id);
