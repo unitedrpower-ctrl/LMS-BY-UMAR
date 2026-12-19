@@ -46,6 +46,7 @@ interface UsersViewProps {
   onDeleteUser?: (userId: string) => void;
   onUpdatePassword?: (userId: string, newPassword: string) => void;
   currentUserRole: string;
+  canAddStaffWorkers?: boolean;
 }
 
 export const UsersView: React.FC<UsersViewProps> = ({
@@ -54,8 +55,12 @@ export const UsersView: React.FC<UsersViewProps> = ({
   onSaveUser,
   onDeleteUser,
   onUpdatePassword,
-  currentUserRole
+  currentUserRole,
+  canAddStaffWorkers
 }) => {
+  const allowAddStaffWorkers = canAddStaffWorkers !== undefined
+    ? canAddStaffWorkers
+    : (currentUserRole === 'Owner' || currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin');
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('All');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -92,12 +97,12 @@ export const UsersView: React.FC<UsersViewProps> = ({
   const [workerForQR, setWorkerForQR] = useState<User | null>(null);
 
   useEffect(() => {
-    if (currentUserRole === 'Owner' || currentUserRole === 'Super Admin') {
+    if (currentUserRole === 'Owner' || currentUserRole === 'Super Admin' || allowAddStaffWorkers) {
       getInvitationsApi()
         .then(data => setInvitations(data))
         .catch(err => console.warn('Failed to fetch invitations:', err));
     }
-  }, [currentUserRole]);
+  }, [currentUserRole, allowAddStaffWorkers]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -257,12 +262,12 @@ export const UsersView: React.FC<UsersViewProps> = ({
           </p>
         </div>
 
-        {(currentUserRole === 'Owner' || currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin') && (
+        {allowAddStaffWorkers && (
           <div className="flex items-center gap-2 flex-wrap">
             <button
               id="btn-export-labor-credentials"
               onClick={() => downloadLaborCredentialsExcelApi()}
-              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all border border-slate-700"
+              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all border border-slate-700 cursor-pointer"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
               Export Labor Credentials (.xlsx)
@@ -271,7 +276,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
             <button
               id="btn-add-new-user"
               onClick={handleOpenAddModal}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Add Staff / Worker Account
@@ -281,7 +286,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
       </div>
 
       {/* Requirement 3: Owner-Driven Role Invitation System Panel */}
-      {(currentUserRole === 'Owner' || currentUserRole === 'Super Admin') && (
+      {allowAddStaffWorkers && (currentUserRole === 'Owner' || currentUserRole === 'Super Admin' || allowAddStaffWorkers) && (
         <div className="bg-slate-900 border-2 border-indigo-500/50 rounded-2xl p-5 space-y-4 shadow-xl text-white">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3 flex-wrap gap-2">
             <div className="flex items-center gap-2.5">
@@ -636,7 +641,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                       )}
                     </td>
 
-                    <td className="p-3.5 font-bold text-slate-900">SAR {u.dailyRate.toFixed(2)}/day</td>
+                    <td className="p-3.5 font-bold text-slate-900">SAR {Number(u.dailyRate ?? 0).toFixed(2)}/day</td>
 
                     <td className="p-3.5 text-slate-600 font-mono text-[11px]">
                       {u.bankName || u.iban ? (
@@ -652,6 +657,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                     <td className="p-3.5 text-right">
                       <div className="flex items-center justify-end gap-1.5 flex-wrap">
                         <button
+                          type="button"
                           onClick={() => setWorkerForQR(u)}
                           className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold rounded-lg text-xs inline-flex items-center gap-1 border border-emerald-200 transition-colors shadow-xs cursor-pointer"
                           title="Generate Worker Attendance QR Badge / كود العامل"
@@ -659,10 +665,11 @@ export const UsersView: React.FC<UsersViewProps> = ({
                           <QrCode className="w-3.5 h-3.5 text-emerald-600" /> QR Badge
                         </button>
 
-                        {(currentUserRole === 'Owner' || currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin') && (
+                        {allowAddStaffWorkers && (
                           <button
+                            type="button"
                             onClick={() => handleOpenEditModal(u)}
-                            className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg text-xs inline-flex items-center gap-1"
+                            className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer"
                             title="Edit User Profile"
                           >
                             <Edit3 className="w-3.5 h-3.5" /> Edit

@@ -38,6 +38,7 @@ interface AttendanceViewProps {
   onSaveAttendance: (records: Attendance[]) => void;
   payrolls?: Payroll[];
   onRefreshAttendance?: () => Promise<void>;
+  canManageAttendance?: boolean;
 }
 
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
@@ -47,9 +48,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   currentUser,
   onSaveAttendance,
   payrolls = [],
-  onRefreshAttendance
+  onRefreshAttendance,
+  canManageAttendance = true
 }) => {
   const { t } = useI18n();
+  const allowManageAttendance = currentUser.role === 'Owner' || (currentUser.role !== 'Labor' && canManageAttendance);
   const todayStr = new Date().toISOString().split('T')[0];
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [selectedMonth, setSelectedMonth] = useState(todayStr.substring(0, 7)); // YYYY-MM
@@ -1001,17 +1004,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Explicit Save Attendance Button (یا حفظ الحضور) */}
-          <button
-            id="btn-admin-save-attendance-top"
-            type="button"
-            onClick={handleExplicitSaveAttendance}
-            disabled={isSaving}
-            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-2 transition-all cursor-pointer disabled:opacity-60"
-            title="Save all changes to database / حفظ الحضور"
-          >
-            <Save className={`w-4 h-4 ${isSaving ? 'animate-spin' : ''}`} />
-            <span>{isSaving ? 'Saving...' : 'Save Attendance / یا حفظ الحضور'}</span>
-          </button>
+          {allowManageAttendance && (
+            <button
+              id="btn-admin-save-attendance-top"
+              type="button"
+              onClick={handleExplicitSaveAttendance}
+              disabled={isSaving}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+              title="Save all changes to database / حفظ الحضور"
+            >
+              <Save className={`w-4 h-4 ${isSaving ? 'animate-spin' : ''}`} />
+              <span>{isSaving ? 'Saving...' : 'Save Attendance / یا حفظ الحضور'}</span>
+            </button>
+          )}
 
           {/* View Mode Toggle */}
           <div className="bg-slate-200 p-1 rounded-xl flex items-center gap-1">
@@ -1123,27 +1128,33 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
         <div className="flex items-center justify-end gap-2 pt-2 sm:pt-0">
           {viewMode === 'daily' ? (
-            <>
-              <button
-                id="btn-mark-all-present"
-                type="button"
-                onClick={handleMarkAllPresent}
-                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                Mark All Present
-              </button>
+            allowManageAttendance ? (
+              <>
+                <button
+                  id="btn-mark-all-present"
+                  type="button"
+                  onClick={handleMarkAllPresent}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                  Mark All Present
+                </button>
 
-              <button
-                id="btn-save-attendance-rollcall"
-                type="button"
-                onClick={handleSaveRollCall}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all"
-              >
-                <Save className="w-4 h-4" />
-                Submit Roll Call
-              </button>
-            </>
+                <button
+                  id="btn-save-attendance-rollcall"
+                  type="button"
+                  onClick={handleSaveRollCall}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all"
+                >
+                  <Save className="w-4 h-4" />
+                  Submit Roll Call
+                </button>
+              </>
+            ) : (
+              <span className="px-3 py-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-xs font-bold">
+                Read-Only Mode (Attendance permission disabled)
+              </span>
+            )
           ) : (
             <button
               type="button"
@@ -1315,7 +1326,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       }
 
                       const handleCellClick = () => {
-                        if (currentUser.role === 'Labor') return; // Read-only for labor
+                        if (!allowManageAttendance) return; // Read-only if permission disabled or Labor
                         
                         // Exact Cycle Order:
                         // P (Present) -> HD (Holiday) -> A (Absent) -> L / Sick (Leave) -> Empty / Clear -> restarts to P
@@ -1429,16 +1440,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </span>
               )}
             </div>
-            <button
-              id="btn-admin-save-attendance-bottom-matrix"
-              type="button"
-              onClick={handleExplicitSaveAttendance}
-              disabled={isSaving}
-              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-2 transition-all cursor-pointer disabled:opacity-60"
-            >
-              <Save className={`w-4 h-4 ${isSaving ? 'animate-spin' : ''}`} />
-              <span>{isSaving ? 'Saving...' : 'Save Attendance / یا حفظ الحضور'}</span>
-            </button>
+            {allowManageAttendance && (
+              <button
+                id="btn-admin-save-attendance-bottom-matrix"
+                type="button"
+                onClick={handleExplicitSaveAttendance}
+                disabled={isSaving}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+              >
+                <Save className={`w-4 h-4 ${isSaving ? 'animate-spin' : ''}`} />
+                <span>{isSaving ? 'Saving...' : 'Save Attendance / یا حفظ الحضور'}</span>
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -1537,8 +1550,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       {/* Main Interactive Cycle Button: P -> HD -> A -> L -> Clear */}
                       <button
                         type="button"
-                        onClick={() => handleStatusCycle(lab.id)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs border ${
+                        disabled={!allowManageAttendance}
+                        onClick={() => allowManageAttendance && handleStatusCycle(lab.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-xs border ${!allowManageAttendance ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} ${
                           currentStatus === 'Present'
                             ? 'bg-emerald-600 text-white border-emerald-700'
                             : currentStatus === 'Holiday'

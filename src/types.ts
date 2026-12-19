@@ -57,6 +57,16 @@ export interface AdminPermissions {
   canAccessSettings: boolean;
 }
 
+export type RolePrivilegeKey =
+  | 'can_create_sites'
+  | 'can_delete_sites'
+  | 'can_add_staff_workers'
+  | 'can_manage_attendance'
+  | 'can_view_payroll';
+
+export type RolePermissions = Record<RolePrivilegeKey, boolean>;
+export type RolePermissionMatrix = Record<UserRole, RolePermissions>;
+
 export interface User {
   id: string;
   companyId?: string; // Tenant Isolation Link

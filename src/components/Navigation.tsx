@@ -1,5 +1,5 @@
 import React from 'react';
-import { User, UserRole } from '../types';
+import { User, UserRole, RolePermissionMatrix } from '../types';
 import { LanguageCode, getTranslation } from '../lib/i18n';
 import { 
   LayoutDashboard, 
@@ -22,6 +22,7 @@ interface NavigationProps {
   setActiveTab: (tab: string) => void;
   userRole: UserRole;
   currentUser?: User;
+  permissionsMatrix?: RolePermissionMatrix;
   pendingComplaintsCount?: number;
   unresolvedCount?: number;
   pendingLoginCount?: number;
@@ -39,6 +40,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   setActiveTab,
   userRole,
   currentUser,
+  permissionsMatrix,
   unresolvedCount = 0,
   pendingLoginCount = 0,
   lang = 'en'
@@ -46,6 +48,9 @@ export const Navigation: React.FC<NavigationProps> = ({
   const t = (key: string, fallback?: string) => getTranslation(lang, key, fallback);
 
   const isOwner = isSuperOwner(currentUser) || userRole === 'Owner';
+  const rolePerms = permissionsMatrix?.[userRole];
+  const canViewPayroll = isOwner || userRole === 'Labor' || (rolePerms ? rolePerms.can_view_payroll : userRole !== 'Labor');
+  const canAddStaffWorkers = isOwner || (rolePerms ? rolePerms.can_add_staff_workers : (userRole === 'Super Admin' || userRole === 'HR Admin'));
 
   const allTabs = [
     { 
@@ -129,7 +134,13 @@ export const Navigation: React.FC<NavigationProps> = ({
     if ((tab as any).ownerOnly) {
       return isOwner;
     }
-    return tab.roles.includes(userRole) || (isOwner && tab.id === 'accessMatrix');
+    if (tab.id === 'payroll') {
+      return canViewPayroll;
+    }
+    if (tab.id === 'users') {
+      return isOwner || canAddStaffWorkers || tab.roles.includes(userRole);
+    }
+    return tab.roles.includes(userRole);
   });
 
   return (

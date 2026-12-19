@@ -7,7 +7,7 @@ import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 import ExcelJS from 'exceljs';
 
-import { User, Site, Attendance, Payroll, Complaint, Notice, UserRole, RoleInvitation, Company, SubscriptionPlanType, DocumentItem } from './src/types.js';
+import { User, Site, Attendance, Payroll, Complaint, Notice, UserRole, RoleInvitation, Company, SubscriptionPlanType, DocumentItem, RolePrivilegeKey, RolePermissionMatrix } from './src/types.js';
 import { 
   INITIAL_USERS, 
   INITIAL_SITES, 
@@ -170,6 +170,69 @@ export const DATABASE_SCHEMA_CONFIG = {
   idleTimeoutMillis: 10000,
 };
 
+// Runtime Mode Configuration ('production' = clean live mode with no sample data; 'demo' = seed demo data)
+export const APP_MODE = (process.env.APP_MODE || process.env.VITE_APP_MODE || 'production').trim().toLowerCase();
+export const IS_PRODUCTION_MODE = APP_MODE !== 'demo' && APP_MODE !== 'sample';
+
+export const DEFAULT_ROLE_PERMISSIONS_MATRIX: RolePermissionMatrix = {
+  'Owner': {
+    can_create_sites: true,
+    can_delete_sites: true,
+    can_add_staff_workers: true,
+    can_manage_attendance: true,
+    can_view_payroll: true
+  },
+  'Super Admin': {
+    can_create_sites: true,
+    can_delete_sites: true,
+    can_add_staff_workers: true,
+    can_manage_attendance: true,
+    can_view_payroll: true
+  },
+  'HR Admin': {
+    can_create_sites: false,
+    can_delete_sites: false,
+    can_add_staff_workers: true,
+    can_manage_attendance: true,
+    can_view_payroll: true
+  },
+  'Site Supervisor': {
+    can_create_sites: false,
+    can_delete_sites: false,
+    can_add_staff_workers: false,
+    can_manage_attendance: true,
+    can_view_payroll: false
+  },
+  'Labor': {
+    can_create_sites: false,
+    can_delete_sites: false,
+    can_add_staff_workers: false,
+    can_manage_attendance: false,
+    can_view_payroll: false
+  }
+};
+
+export function normalizePermissionsMatrix(raw?: Partial<RolePermissionMatrix> | null): RolePermissionMatrix {
+  const roles: UserRole[] = ['Owner', 'Super Admin', 'HR Admin', 'Site Supervisor', 'Labor'];
+  const normalized = {} as RolePermissionMatrix;
+  for (const role of roles) {
+    const defaults = DEFAULT_ROLE_PERMISSIONS_MATRIX[role];
+    const incoming = raw && typeof raw === 'object' ? (raw as any)[role] : undefined;
+    if (role === 'Owner') {
+      normalized[role] = { ...DEFAULT_ROLE_PERMISSIONS_MATRIX['Owner'] };
+    } else {
+      normalized[role] = {
+        can_create_sites: typeof incoming?.can_create_sites === 'boolean' ? incoming.can_create_sites : defaults.can_create_sites,
+        can_delete_sites: typeof incoming?.can_delete_sites === 'boolean' ? incoming.can_delete_sites : defaults.can_delete_sites,
+        can_add_staff_workers: typeof incoming?.can_add_staff_workers === 'boolean' ? incoming.can_add_staff_workers : defaults.can_add_staff_workers,
+        can_manage_attendance: typeof incoming?.can_manage_attendance === 'boolean' ? incoming.can_manage_attendance : defaults.can_manage_attendance,
+        can_view_payroll: typeof incoming?.can_view_payroll === 'boolean' ? incoming.can_view_payroll : defaults.can_view_payroll
+      };
+    }
+  }
+  return normalized;
+}
+
 // File Persistence Path
 const DB_FILE_PATH = path.join(process.cwd(), 'lms_database_store.json');
 
@@ -183,6 +246,8 @@ let complaints: Complaint[] = [];
 let notices: Notice[] = [];
 let roleInvitations: RoleInvitation[] = [];
 let documents: DocumentItem[] = [];
+let rolePermissionsMatrix: RolePermissionMatrix = normalizePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
+let rolePermissionsUpdatedAt: string = new Date().toISOString();
 
 // Helper: Save Database State to Permanent Disk Store
 export function saveDatabaseStateToDisk() {
@@ -197,6 +262,9 @@ export function saveDatabaseStateToDisk() {
       notices,
       roleInvitations,
       documents,
+      rolePermissionsMatrix,
+      rolePermissionsUpdatedAt,
+      appMode: APP_MODE,
       lastSavedAt: new Date().toISOString()
     };
     fs.writeFileSync(DB_FILE_PATH, JSON.stringify(data, null, 2), 'utf-8');
@@ -209,11 +277,15 @@ export function saveDatabaseStateToDisk() {
 export function isMasterOwnerEmail(email?: string): boolean {
   if (!email) return false;
   const norm = email.trim().toLowerCase();
+  const envOwnerEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+  if (envOwnerEmail && norm === envOwnerEmail) return true;
   return norm === 'umarchoudhary259@gmail.com' || norm === 'umarchaudhary259@gmail.com' || norm === 'unitedrpower@gmail.com';
 }
 
 // Helper: Load Database State from Permanent Disk Store
 export function loadDatabaseStateFromDisk() {
+  const emptyOrSeed = <T>(arr: T[]): T[] => (IS_PRODUCTION_MODE ? [] : [...arr]);
+
   try {
     if (fs.existsSync(DB_FILE_PATH)) {
       const fileData = fs.readFileSync(DB_FILE_PATH, 'utf-8');
@@ -223,57 +295,68 @@ export function loadDatabaseStateFromDisk() {
       } else {
         companies = [...INITIAL_COMPANIES];
       }
-      if (parsed.users && Array.isArray(parsed.users) && parsed.users.length > 0) {
+      if (parsed.users && Array.isArray(parsed.users)) {
         users = parsed.users;
       } else {
-        users = [...INITIAL_USERS];
+        users = emptyOrSeed(INITIAL_USERS);
       }
       if (parsed.sites && Array.isArray(parsed.sites)) sites = parsed.sites;
-      else sites = [...INITIAL_SITES];
+      else sites = emptyOrSeed(INITIAL_SITES);
 
       if (parsed.attendanceRecords && Array.isArray(parsed.attendanceRecords)) attendanceRecords = parsed.attendanceRecords;
-      else attendanceRecords = [...INITIAL_ATTENDANCE];
+      else attendanceRecords = emptyOrSeed(INITIAL_ATTENDANCE);
 
       if (parsed.payrolls && Array.isArray(parsed.payrolls)) payrolls = parsed.payrolls;
-      else payrolls = [...INITIAL_PAYROLLS];
+      else payrolls = emptyOrSeed(INITIAL_PAYROLLS);
 
       if (parsed.complaints && Array.isArray(parsed.complaints)) complaints = parsed.complaints;
-      else complaints = [...INITIAL_COMPLAINTS];
+      else complaints = emptyOrSeed(INITIAL_COMPLAINTS);
 
       if (parsed.notices && Array.isArray(parsed.notices)) notices = parsed.notices;
-      else notices = [...INITIAL_NOTICES];
+      else notices = emptyOrSeed(INITIAL_NOTICES);
 
       if (parsed.roleInvitations && Array.isArray(parsed.roleInvitations)) roleInvitations = parsed.roleInvitations;
-      else roleInvitations = [...INITIAL_INVITATIONS];
+      else roleInvitations = emptyOrSeed(INITIAL_INVITATIONS);
 
-      if (parsed.documents && Array.isArray(parsed.documents) && parsed.documents.length > 0) documents = parsed.documents;
-      else documents = [...INITIAL_DOCUMENTS];
+      if (parsed.documents && Array.isArray(parsed.documents)) documents = parsed.documents;
+      else documents = emptyOrSeed(INITIAL_DOCUMENTS);
 
-      console.log(`[DATABASE PERSISTENCE SUCCESS]: Restored ${companies.length} companies, ${users.length} users, ${documents.length} documents from permanent storage.`);
+      if (parsed.rolePermissionsMatrix) {
+        rolePermissionsMatrix = normalizePermissionsMatrix(parsed.rolePermissionsMatrix);
+      } else {
+        rolePermissionsMatrix = normalizePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
+      }
+      if (parsed.rolePermissionsUpdatedAt) {
+        rolePermissionsUpdatedAt = String(parsed.rolePermissionsUpdatedAt);
+      }
+
+      console.log(`[DATABASE PERSISTENCE SUCCESS] (${APP_MODE.toUpperCase()}): Restored ${companies.length} companies, ${users.length} users, ${sites.length} sites, ${documents.length} documents from permanent storage.`);
     } else {
-      console.log('[DATABASE INITIALIZATION]: No previous DB file found. Loading default seeds and creating database file...');
+      console.log(`[DATABASE INITIALIZATION] (${APP_MODE.toUpperCase()}): Creating clean database store (${IS_PRODUCTION_MODE ? 'LIVE/PRODUCTION' : 'DEMO'})...`);
       companies = [...INITIAL_COMPANIES];
-      users = [...INITIAL_USERS];
-      sites = [...INITIAL_SITES];
-      attendanceRecords = [...INITIAL_ATTENDANCE];
-      payrolls = [...INITIAL_PAYROLLS];
-      complaints = [...INITIAL_COMPLAINTS];
-      notices = [...INITIAL_NOTICES];
-      roleInvitations = [...INITIAL_INVITATIONS];
-      documents = [...INITIAL_DOCUMENTS];
+      users = emptyOrSeed(INITIAL_USERS);
+      sites = emptyOrSeed(INITIAL_SITES);
+      attendanceRecords = emptyOrSeed(INITIAL_ATTENDANCE);
+      payrolls = emptyOrSeed(INITIAL_PAYROLLS);
+      complaints = emptyOrSeed(INITIAL_COMPLAINTS);
+      notices = emptyOrSeed(INITIAL_NOTICES);
+      roleInvitations = emptyOrSeed(INITIAL_INVITATIONS);
+      documents = emptyOrSeed(INITIAL_DOCUMENTS);
+      rolePermissionsMatrix = normalizePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
       saveDatabaseStateToDisk();
     }
   } catch (err: any) {
-    console.error('[DATABASE LOAD WARNING]: Failed to load DB state, falling back to seeds:', err.message);
+    console.error('[DATABASE LOAD WARNING]: Failed to load DB state:', err.message);
     companies = [...INITIAL_COMPANIES];
-    users = [...INITIAL_USERS];
-    sites = [...INITIAL_SITES];
-    attendanceRecords = [...INITIAL_ATTENDANCE];
-    payrolls = [...INITIAL_PAYROLLS];
-    complaints = [...INITIAL_COMPLAINTS];
-    notices = [...INITIAL_NOTICES];
-    roleInvitations = [...INITIAL_INVITATIONS];
-    documents = [...INITIAL_DOCUMENTS];
+    users = emptyOrSeed(INITIAL_USERS);
+    sites = emptyOrSeed(INITIAL_SITES);
+    attendanceRecords = emptyOrSeed(INITIAL_ATTENDANCE);
+    payrolls = emptyOrSeed(INITIAL_PAYROLLS);
+    complaints = emptyOrSeed(INITIAL_COMPLAINTS);
+    notices = emptyOrSeed(INITIAL_NOTICES);
+    roleInvitations = emptyOrSeed(INITIAL_INVITATIONS);
+    documents = emptyOrSeed(INITIAL_DOCUMENTS);
+    rolePermissionsMatrix = normalizePermissionsMatrix(DEFAULT_ROLE_PERMISSIONS_MATRIX);
   }
 }
 
@@ -288,7 +371,9 @@ export function ensureOwnerAccountSeeded() {
     isMasterOwnerEmail(u.email)
   );
 
-  const hashedPassword = ownerPasswordEnv ? hashPassword(ownerPasswordEnv) : (ownerUser?.loginPassword || hashPassword('UmarMaster2026!'));
+  const hashedPassword = ownerPasswordEnv
+    ? hashPassword(ownerPasswordEnv)
+    : (ownerUser?.loginPassword || hashPassword(crypto.randomBytes(24).toString('hex')));
 
   if (!ownerUser) {
     ownerUser = {
@@ -343,42 +428,47 @@ export function ensureOwnerAccountSeeded() {
 
 // Clean Slate Database Migration Script (Single-Tenant Dedicated System Alignment)
 export function runDatabaseMigrationCleanup() {
-  console.log('[DATABASE MIGRATION START]: Aligning single-tenant dedicated organization data...');
+  console.log(`[DATABASE MIGRATION START] (${APP_MODE.toUpperCase()}): Aligning single-tenant dedicated organization data...`);
   
-  // Set dedicated single company
-  companies = [...INITIAL_COMPANIES];
+  // Ensure dedicated single company config exists
+  if (companies.length === 0) {
+    companies = [...INITIAL_COMPANIES];
+  }
 
-  // Align users to include all initial single-tenant users
-  INITIAL_USERS.forEach(initUser => {
-    const existingIdx = users.findIndex(u => u.id === initUser.id || (u.email && u.email.toLowerCase() === initUser.email.toLowerCase()));
-    if (existingIdx === -1) {
-      users.push({ ...initUser });
-    } else {
-      users[existingIdx] = {
-        ...initUser,
-        ...users[existingIdx],
-        companyId: 'comp-001',
-        loginSerial: initUser.loginSerial,
-        loginPassword: initUser.loginPassword || users[existingIdx].loginPassword,
-        status: 'Active'
-      };
-    }
-  });
+  // Only seed sample/demo records if explicitly running in demo mode
+  if (!IS_PRODUCTION_MODE) {
+    INITIAL_USERS.forEach(initUser => {
+      const existingIdx = users.findIndex(u => u.id === initUser.id || (u.email && u.email.toLowerCase() === initUser.email.toLowerCase()));
+      if (existingIdx === -1) {
+        users.push({ ...initUser });
+      } else {
+        users[existingIdx] = {
+          ...initUser,
+          ...users[existingIdx],
+          companyId: 'comp-001',
+          loginSerial: initUser.loginSerial,
+          loginPassword: initUser.loginPassword || users[existingIdx].loginPassword,
+          status: 'Active'
+        };
+      }
+    });
 
-  // Ensure sites, attendance, payroll, complaints, notices exist
-  if (sites.length === 0) sites = [...INITIAL_SITES];
-  if (attendanceRecords.length === 0) attendanceRecords = [...INITIAL_ATTENDANCE];
-  if (payrolls.length === 0) payrolls = [...INITIAL_PAYROLLS];
-  if (complaints.length === 0) complaints = [...INITIAL_COMPLAINTS];
-  if (notices.length === 0) notices = [...INITIAL_NOTICES];
-  if (documents.length === 0) documents = [...INITIAL_DOCUMENTS];
+    if (sites.length === 0) sites = [...INITIAL_SITES];
+    if (attendanceRecords.length === 0) attendanceRecords = [...INITIAL_ATTENDANCE];
+    if (payrolls.length === 0) payrolls = [...INITIAL_PAYROLLS];
+    if (complaints.length === 0) complaints = [...INITIAL_COMPLAINTS];
+    if (notices.length === 0) notices = [...INITIAL_NOTICES];
+    if (documents.length === 0) documents = [...INITIAL_DOCUMENTS];
+  }
+
+  rolePermissionsMatrix = normalizePermissionsMatrix(rolePermissionsMatrix);
 
   // Ensure Owner account is always seeded
   ensureOwnerAccountSeeded();
 
   // Save clean migration state back to disk
   saveDatabaseStateToDisk();
-  console.log('[DATABASE MIGRATION COMPLETE]: Single-tenant dedicated LMS engine aligned successfully.');
+  console.log(`[DATABASE MIGRATION COMPLETE]: Single-tenant LMS engine aligned (${IS_PRODUCTION_MODE ? 'Clean Production Mode' : 'Demo Mode'}).`);
 }
 
 // Helper: Generate clean unique company code
@@ -849,9 +939,10 @@ interface SSEClient {
 const sseClients: SSEClient[] = [];
 
 export function broadcastAttendanceEvent(data: {
-  type: 'ATTENDANCE_UPDATE' | 'PAYROLL_REFRESH_SYNC';
+  type: 'ATTENDANCE_UPDATE' | 'PAYROLL_REFRESH_SYNC' | 'PERMISSIONS_UPDATE' | 'DATA_PURGED';
   attendance: Attendance[];
   recalculatedPayrolls?: Payroll[];
+  permissions?: RolePermissionMatrix;
   companyId?: string;
   timestamp?: string;
 }) {
@@ -975,6 +1066,20 @@ const checkTenantSubscriptionGuard = (req: AuthenticatedRequest, res: Response, 
   next();
 };
 
+const isRequestOwner = (req: AuthenticatedRequest): boolean => {
+  if (req.userRole === 'Owner') return true;
+  if (req.currentUser && (req.currentUser.role === 'Owner' || isMasterOwnerEmail(req.currentUser.email))) return true;
+  return false;
+};
+
+const hasRolePermission = (req: AuthenticatedRequest, privilege: RolePrivilegeKey): boolean => {
+  if (isRequestOwner(req)) return true;
+  const role: UserRole = (req.currentUser?.role || req.userRole || 'Labor') as UserRole;
+  const perms = rolePermissionsMatrix[role];
+  if (!perms) return false;
+  return Boolean(perms[privilege]);
+};
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
@@ -986,6 +1091,150 @@ async function startServer() {
   // ==========================================
   // API ROUTES
   // ==========================================
+
+  // Persistent Granular Access Control Matrix Endpoints
+  app.get('/api/permissions-matrix', (req: AuthenticatedRequest, res) => {
+    rolePermissionsMatrix = normalizePermissionsMatrix(rolePermissionsMatrix);
+    res.json({
+      success: true,
+      permissions: rolePermissionsMatrix,
+      appMode: APP_MODE,
+      isProductionMode: IS_PRODUCTION_MODE,
+      updatedAt: rolePermissionsUpdatedAt
+    });
+  });
+
+  app.put(['/api/permissions-matrix', '/api/owner/permissions-matrix'], (req: AuthenticatedRequest, res) => {
+    if (!isRequestOwner(req)) {
+      return res.status(403).json({
+        error: '403 Forbidden: Only the Master Owner can modify the Role & Permission Access Matrix.'
+      });
+    }
+
+    const incomingMatrix = req.body?.permissions || req.body;
+    if (!incomingMatrix || typeof incomingMatrix !== 'object') {
+      return res.status(400).json({
+        error: 'Invalid payload: permissions object is required.'
+      });
+    }
+
+    rolePermissionsMatrix = normalizePermissionsMatrix(incomingMatrix);
+    rolePermissionsUpdatedAt = new Date().toISOString();
+    saveDatabaseStateToDisk();
+
+    broadcastAttendanceEvent({
+      type: 'PERMISSIONS_UPDATE',
+      attendance: [],
+      permissions: rolePermissionsMatrix,
+      companyId: 'comp-001',
+      timestamp: rolePermissionsUpdatedAt
+    });
+
+    res.json({
+      success: true,
+      permissions: rolePermissionsMatrix,
+      updatedAt: rolePermissionsUpdatedAt,
+      message: 'Access Control Matrix saved to database and enforced across all API routes.'
+    });
+  });
+
+  app.post(['/api/permissions-matrix', '/api/owner/permissions-matrix'], (req: AuthenticatedRequest, res) => {
+    if (!isRequestOwner(req)) {
+      return res.status(403).json({
+        error: '403 Forbidden: Only the Master Owner can modify the Role & Permission Access Matrix.'
+      });
+    }
+    const incomingMatrix = req.body?.permissions || req.body;
+    if (!incomingMatrix || typeof incomingMatrix !== 'object') {
+      return res.status(400).json({ error: 'Invalid payload: permissions object is required.' });
+    }
+    rolePermissionsMatrix = normalizePermissionsMatrix(incomingMatrix);
+    rolePermissionsUpdatedAt = new Date().toISOString();
+    saveDatabaseStateToDisk();
+
+    broadcastAttendanceEvent({
+      type: 'PERMISSIONS_UPDATE',
+      attendance: [],
+      permissions: rolePermissionsMatrix,
+      companyId: 'comp-001',
+      timestamp: rolePermissionsUpdatedAt
+    });
+
+    res.json({
+      success: true,
+      permissions: rolePermissionsMatrix,
+      updatedAt: rolePermissionsUpdatedAt,
+      message: 'Access Control Matrix saved to database and enforced across all API routes.'
+    });
+  });
+
+  // Super Owner-Only Purge Sample / Demo Data Endpoint (Preserves Owner & Access Matrix)
+  app.post('/api/owner/purge-sample-data', (req: AuthenticatedRequest, res) => {
+    if (!isRequestOwner(req)) {
+      return res.status(403).json({
+        error: '403 Forbidden: Only the Master Owner can purge sample/company records.'
+      });
+    }
+
+    const confirmPhrase = String(req.body?.confirmPhrase || '').trim().toUpperCase();
+    if (confirmPhrase !== 'PURGE') {
+      return res.status(400).json({
+        error: 'Double confirmation failed: Please confirm with PURGE.'
+      });
+    }
+
+    const clearedCounts = {
+      usersRemoved: users.filter(u => u.role !== 'Owner' && !isMasterOwnerEmail(u.email)).length,
+      sitesRemoved: sites.length,
+      attendanceRemoved: attendanceRecords.length,
+      payrollsRemoved: payrolls.length,
+      complaintsRemoved: complaints.length,
+      noticesRemoved: notices.length,
+      invitationsRemoved: roleInvitations.length,
+      documentsRemoved: documents.length
+    };
+
+    // Preserve Master Owner account(s), company config, and Access Matrix rules
+    const ownerEmailEnv = (process.env.OWNER_EMAIL || 'unitedrpower@gmail.com').trim().toLowerCase();
+    const preservedOwners = users.filter(u => u.role === 'Owner' || isMasterOwnerEmail(u.email));
+    // Keep canonical single owner if multiple duplicates existed
+    const primaryOwner =
+      preservedOwners.find(u => u.id === 'usr-owner-umar-259') ||
+      preservedOwners.find(u => u.email?.toLowerCase() === ownerEmailEnv) ||
+      preservedOwners[0];
+
+    users = primaryOwner ? [primaryOwner] : [];
+    sites = [];
+    attendanceRecords = [];
+    payrolls = [];
+    complaints = [];
+    notices = [];
+    roleInvitations = [];
+    documents = [];
+
+    if (companies.length === 0) {
+      companies = [...INITIAL_COMPANIES];
+    }
+
+    ensureOwnerAccountSeeded();
+    saveDatabaseStateToDisk();
+
+    broadcastAttendanceEvent({
+      type: 'DATA_PURGED',
+      attendance: [],
+      recalculatedPayrolls: [],
+      permissions: rolePermissionsMatrix,
+      companyId: 'comp-001',
+      timestamp: new Date().toISOString()
+    });
+
+    res.json({
+      success: true,
+      ownerPreserved: true,
+      clearedCounts,
+      message: 'All sample and demo records permanently purged. Master Owner account and Access Matrix rules preserved.'
+    });
+  });
 
   // 1. Health Check & Diagnostics
   app.get('/api/health', (req, res) => {
@@ -1652,9 +1901,9 @@ Platform Administration • LMS by Umar`;
   });
 
   app.post('/api/users', (req: AuthenticatedRequest, res) => {
-    // RBAC: Owner, Super Admin or HR Admin can create/update users
-    if (req.userRole !== 'Owner' && req.userRole !== 'Super Admin' && req.userRole !== 'HR Admin') {
-      return res.status(403).json({ error: 'Forbidden: Only Owner, Super Admin, or HR Admin can add or edit staff/workers.' });
+    // RBAC: Enforced via persisted Super Owner Access Control Matrix
+    if (!hasRolePermission(req, 'can_add_staff_workers')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_add_staff_workers) to add or edit staff/workers.' });
     }
 
     const userData: User = req.body;
@@ -1918,9 +2167,16 @@ Platform Administration • LMS by Umar`;
       saveDatabaseStateToDisk();
     }
 
-    // Verify Password
+    // Verify Password (supports DB hash/plain + OWNER_EMAIL/OWNER_PASSWORD env fallback)
+    const ownerEmailEnv = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+    const ownerPasswordEnv = (process.env.OWNER_PASSWORD || process.env.MASTER_PASSWORD || '').trim();
+    const matchesOwnerEnv =
+      ownerPasswordEnv &&
+      inputPassword === ownerPasswordEnv &&
+      (user.role === 'Owner' || isMasterOwnerEmail(user.email) || (ownerEmailEnv && user.email.toLowerCase() === ownerEmailEnv));
+
     if (user.loginPassword && user.loginPassword.trim() !== '') {
-      const isValid = verifyPassword(inputPassword, user.loginPassword);
+      const isValid = verifyPassword(inputPassword, user.loginPassword) || matchesOwnerEnv;
       if (!isValid) {
         return res.status(401).json({ error: 'Invalid Password. Please check your credentials.' });
       }
@@ -1929,6 +2185,9 @@ Platform Administration • LMS by Umar`;
         user.loginPassword = hashPassword(inputPassword);
         saveDatabaseStateToDisk();
       }
+    } else if (matchesOwnerEnv) {
+      user.loginPassword = hashPassword(inputPassword);
+      saveDatabaseStateToDisk();
     } else {
       user.loginPassword = hashPassword(inputPassword);
       saveDatabaseStateToDisk();
@@ -2125,8 +2384,8 @@ Platform Administration • LMS by Umar`;
   // OWNER INVITATION & GOOGLE OAUTH ENDPOINTS
   // ==========================================
   app.get('/api/owner/invitations', (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Owner' && req.userRole !== 'Super Admin') {
-      return res.status(403).json({ error: 'Forbidden: Only Owner or Super Admin can view invitations.' });
+    if (!isRequestOwner(req) && req.userRole !== 'Super Admin' && !hasRolePermission(req, 'can_add_staff_workers')) {
+      return res.status(403).json({ error: 'Forbidden: Only authorized staff administrators can view invitations.' });
     }
     if (req.userRole === 'Owner') {
       return res.json(roleInvitations);
@@ -2137,8 +2396,8 @@ Platform Administration • LMS by Umar`;
   });
 
   app.post('/api/owner/invitations', async (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Owner' && req.userRole !== 'Super Admin') {
-      return res.status(403).json({ error: 'Forbidden: Only Owner or Super Admin can create role invitations.' });
+    if (!hasRolePermission(req, 'can_add_staff_workers')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_add_staff_workers) to invite staff or workers.' });
     }
     const { email, role, companyId } = req.body;
     if (!email || !role) {
@@ -2835,8 +3094,8 @@ System Administration • LMS by Umar`;
   });
 
   app.post('/api/sites', (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Super Admin' && req.userRole !== 'Owner') {
-      return res.status(403).json({ error: 'Forbidden: Only Super Admin or Owner can modify site configurations.' });
+    if (!hasRolePermission(req, 'can_create_sites')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_create_sites) to create or modify sites.' });
     }
 
     const siteData: Site = req.body;
@@ -2861,8 +3120,8 @@ System Administration • LMS by Umar`;
 
   // Permanently Delete Site (Hard Delete)
   app.delete('/api/sites/:id', (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Super Admin' && req.userRole !== 'Owner') {
-      return res.status(403).json({ error: 'Forbidden: Only Super Admin or Owner can delete sites.' });
+    if (!hasRolePermission(req, 'can_delete_sites')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_delete_sites) to delete sites.' });
     }
     const { id } = req.params;
     const siteIdx = sites.findIndex(s => s.id === id);
@@ -2943,9 +3202,9 @@ System Administration • LMS by Umar`;
 
   // POST /api/attendance/bulk-update & POST /api/attendance - Marks attendance & automatically recalculates monthly salary
   app.post(['/api/attendance/bulk-update', '/api/attendance'], (req: AuthenticatedRequest, res) => {
-    // RBAC Check: Only Super Admin, HR Admin, or Site Supervisor can mark attendance
-    if (req.userRole === 'Labor') {
-      return res.status(403).json({ error: 'Forbidden: Labor users cannot mark attendance.' });
+    // RBAC Check: Enforced via Access Control Matrix
+    if (!hasRolePermission(req, 'can_manage_attendance')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_manage_attendance) to mark or modify attendance.' });
     }
 
     const rawInput = req.body?.records || req.body;
@@ -3027,6 +3286,10 @@ System Administration • LMS by Umar`;
 
   // 5. Payroll Endpoints (Single-Tenant Dynamic Payroll Calculation)
   app.get('/api/payroll', (req: AuthenticatedRequest, res) => {
+    if (!isRequestOwner(req) && req.userRole !== 'Labor' && !hasRolePermission(req, 'can_view_payroll')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_view_payroll) to view payroll records.' });
+    }
+
     let filtered = [...payrolls];
 
     // RBAC Rule for Labor: read-only worker portal access to own payroll
@@ -3039,8 +3302,8 @@ System Administration • LMS by Umar`;
 
   // POST /api/payroll/save - Update Allowances, Advances, Penalties & Status
   app.post('/api/payroll/save', (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Super Admin' && req.userRole !== 'HR Admin') {
-      return res.status(403).json({ error: 'Forbidden: Only Super Admin or HR Admin can modify payroll structures.' });
+    if (!hasRolePermission(req, 'can_view_payroll')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_view_payroll) to modify payroll.' });
     }
 
     const { userId, monthYear, allowances, advances, penalties, status } = req.body;
@@ -3064,6 +3327,9 @@ System Administration • LMS by Umar`;
 
   // POST /api/payroll/recalculate - Force explicit dynamic recalculation
   app.post('/api/payroll/recalculate', (req: AuthenticatedRequest, res) => {
+    if (!isRequestOwner(req) && req.userRole !== 'Labor' && !hasRolePermission(req, 'can_view_payroll')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_view_payroll).' });
+    }
     const { userId, monthYear } = req.body;
     if (!userId || !monthYear) {
       return res.status(400).json({ error: 'Missing userId or monthYear' });
@@ -3079,8 +3345,8 @@ System Administration • LMS by Umar`;
 
   // POST /api/payroll/refresh-sync - Commit Advance Deductions & Recalculate and Push to Worker Portals
   app.post('/api/payroll/refresh-sync', (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Super Admin' && req.userRole !== 'HR Admin' && req.userRole !== 'Owner') {
-      return res.status(403).json({ error: 'Forbidden: Only administrators can refresh and commit payroll.' });
+    if (!hasRolePermission(req, 'can_view_payroll')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_view_payroll) to synchronize payroll.' });
     }
 
     const monthYear = req.body.monthYear || new Date().toISOString().substring(0, 7);
@@ -3121,8 +3387,8 @@ System Administration • LMS by Umar`;
 
   // Permanently Delete Attendance Record (Hard Delete)
   app.delete('/api/attendance/:id', (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Super Admin' && req.userRole !== 'Owner' && req.userRole !== 'HR Admin' && req.userRole !== 'Site Supervisor') {
-      return res.status(403).json({ error: 'Forbidden: Insufficient permissions to delete attendance records.' });
+    if (!hasRolePermission(req, 'can_manage_attendance')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_manage_attendance) to delete attendance records.' });
     }
     const { id } = req.params;
     const idx = attendanceRecords.findIndex(a => a.id === id);
@@ -3145,8 +3411,8 @@ System Administration • LMS by Umar`;
 
   // Permanently Delete Payroll Record (Hard Delete)
   app.delete('/api/payroll/:id', (req: AuthenticatedRequest, res) => {
-    if (req.userRole !== 'Super Admin' && req.userRole !== 'Owner' && req.userRole !== 'HR Admin') {
-      return res.status(403).json({ error: 'Forbidden: Only Super Admin or HR Admin can delete payroll records.' });
+    if (!hasRolePermission(req, 'can_view_payroll')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: You do not have permission (can_view_payroll) to delete payroll records.' });
     }
     const { id } = req.params;
     const idx = payrolls.findIndex(p => p.id === id);
@@ -3167,9 +3433,9 @@ System Administration • LMS by Umar`;
   // 6. Excel Export Endpoint (.xlsx)
   // Generates monthly salary sheet using ExcelJS
   app.get('/api/payroll/export-excel', async (req: AuthenticatedRequest, res) => {
-    // RBAC Rule: Super Admin & HR Admin only
-    if (req.userRole !== 'Super Admin' && req.userRole !== 'HR Admin') {
-      return res.status(403).json({ error: 'Forbidden: Salary export to Excel is restricted to Super Admin and HR Admin.' });
+    // RBAC Rule: Enforced via Access Control Matrix
+    if (!hasRolePermission(req, 'can_view_payroll')) {
+      return res.status(403).json({ error: 'Access Denied by Access Matrix: Salary export to Excel requires can_view_payroll permission.' });
     }
 
     const { monthYear, siteId, roleCategory } = req.query;

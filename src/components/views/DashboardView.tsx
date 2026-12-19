@@ -36,6 +36,8 @@ interface DashboardViewProps {
   setActiveTab: (tab: string) => void;
   onRefreshAttendance?: () => Promise<void>;
   onSaveAttendance?: (records: Attendance[]) => Promise<void> | void;
+  canManageAttendance?: boolean;
+  canViewPayroll?: boolean;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -48,7 +50,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   notices,
   setActiveTab,
   onRefreshAttendance,
-  onSaveAttendance
+  onSaveAttendance,
+  canManageAttendance = true,
+  canViewPayroll = true
 }) => {
   const { t } = useI18n();
   const todayStr = new Date().toISOString().split('T')[0];
@@ -198,15 +202,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              id="btn-dashboard-scan-qr"
-              onClick={() => setIsQRScannerOpen(true)}
-              className="px-3.5 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 rounded-xl text-xs font-black flex items-center gap-2 shadow-md shadow-amber-500/20 hover:shadow-amber-500/30 transition-all cursor-pointer transform hover:-translate-y-0.5"
-              title="Scan Worker QR Attendance with Device Camera / مسح كود الحضور"
-            >
-              <QrCode className="w-4 h-4 text-slate-950 font-bold" />
-              Scan QR
-            </button>
+            {(currentUser.role === 'Owner' || canManageAttendance) && (
+              <button
+                id="btn-dashboard-scan-qr"
+                onClick={() => setIsQRScannerOpen(true)}
+                className="px-3.5 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 rounded-xl text-xs font-black flex items-center gap-2 shadow-md shadow-amber-500/20 hover:shadow-amber-500/30 transition-all cursor-pointer transform hover:-translate-y-0.5"
+                title="Scan Worker QR Attendance with Device Camera / مسح كود الحضور"
+              >
+                <QrCode className="w-4 h-4 text-slate-950 font-bold" />
+                Scan QR
+              </button>
+            )}
             <button
               onClick={() => {
                 const workerLink = `${window.location.origin}/login/worker?companyToken=${currentUser.companyId || 'tenant'}`;
@@ -285,10 +291,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <DollarSign className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900">
-              SAR {currentUser.dailyRate.toFixed(2)} <span className="text-xs font-normal text-slate-500">/ day</span>
+              SAR {Number(currentUser.dailyRate ?? 0).toFixed(2)} <span className="text-xs font-normal text-slate-500">/ day</span>
             </div>
             <p className="text-[11px] text-emerald-700 font-medium mt-1">
-              Est. Monthly Net: SAR {myLatestPayroll ? myLatestPayroll.netSalary.toFixed(2) : (currentUser.dailyRate * 22).toFixed(2)}
+              Est. Monthly Net: SAR {myLatestPayroll ? Number(myLatestPayroll.netSalary ?? 0).toFixed(2) : (Number(currentUser.dailyRate ?? 0) * 22).toFixed(2)}
             </p>
           </div>
 
@@ -611,23 +617,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ChevronRight className="w-4 h-4 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
             </button>
 
-            <button
-              onClick={() => setActiveTab('payroll')}
-              className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50 transition-all flex items-center justify-between group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center font-bold">
-                  <DollarSign className="w-5 h-5" />
+            {(currentUser.role === 'Owner' || currentUser.role === 'Labor' || canViewPayroll) && (
+              <button
+                onClick={() => setActiveTab('payroll')}
+                className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50 transition-all flex items-center justify-between group"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center font-bold">
+                    <DollarSign className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-semibold text-slate-900 group-hover:text-indigo-600">
+                      Payroll & Salary Calculation
+                    </h4>
+                    <p className="text-[11px] text-slate-500">Calculate net salary, allowances & advances</p>
+                  </div>
                 </div>
-                <div>
-                  <h4 className="text-xs sm:text-sm font-semibold text-slate-900 group-hover:text-indigo-600">
-                    Payroll & Salary Calculation
-                  </h4>
-                  <p className="text-[11px] text-slate-500">Calculate net salary, allowances & advances</p>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
-            </button>
+                <ChevronRight className="w-4 h-4 text-slate-400 group-hover:translate-x-0.5 transition-transform" />
+              </button>
+            )}
 
             <button
               onClick={() => setActiveTab('complaints')}

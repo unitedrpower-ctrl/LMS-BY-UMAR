@@ -66,6 +66,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const t = (key: string, fallback?: string) => getTranslation(currentLang, key, fallback);
 
@@ -183,31 +184,45 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <div className="flex items-center gap-2 flex-shrink-0">
           {/* Top-Bar Refresh & Live Data Sync Button */}
           {onRefreshData && (
-            <button
-              id="btn-header-refresh-sync"
-              onClick={async () => {
-                setIsRefreshing(true);
-                try {
-                  await onRefreshData();
-                  setSyncSuccess(true);
-                  setTimeout(() => setSyncSuccess(false), 3000);
-                } catch (e) {
-                  console.error('Refresh sync error:', e);
-                } finally {
-                  setIsRefreshing(false);
-                }
-              }}
-              disabled={isRefreshing}
-              className={`px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer ${
-                isRefreshing ? 'opacity-70 cursor-wait' : ''
-              }`}
-              title="Refresh and sync data across all active modules"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 text-indigo-400 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline font-extrabold">
-                {isRefreshing ? 'Syncing...' : syncSuccess ? 'Synced!' : 'Refresh'}
-              </span>
-            </button>
+            <div className="relative">
+              <button
+                id="btn-header-refresh-sync"
+                onClick={async () => {
+                  setIsRefreshing(true);
+                  setSyncError(null);
+                  try {
+                    await onRefreshData();
+                    setSyncSuccess(true);
+                    setTimeout(() => setSyncSuccess(false), 3000);
+                  } catch (e: any) {
+                    console.error('Refresh sync error:', e);
+                    setSyncError(e?.message || 'Sync failed');
+                    setTimeout(() => setSyncError(null), 4000);
+                  } finally {
+                    setIsRefreshing(false);
+                  }
+                }}
+                disabled={isRefreshing}
+                className={`px-2.5 py-1.5 border rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer ${
+                  syncError
+                    ? 'bg-rose-900/80 border-rose-500 text-rose-100'
+                    : syncSuccess
+                      ? 'bg-emerald-900/70 border-emerald-500/60 text-emerald-100'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border-slate-700'
+                } ${isRefreshing ? 'opacity-70 cursor-wait' : ''}`}
+                title="Refresh and sync data across all active modules"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${syncError ? 'text-rose-300' : syncSuccess ? 'text-emerald-300' : 'text-indigo-400'} ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline font-extrabold">
+                  {isRefreshing ? 'Syncing...' : syncError ? 'Sync Failed' : syncSuccess ? 'Synced!' : 'Refresh'}
+                </span>
+              </button>
+              {syncError && (
+                <div className="absolute right-0 mt-2 w-56 p-2.5 bg-rose-950 border border-rose-600 rounded-xl shadow-xl text-[11px] text-rose-100 font-bold z-50">
+                  {syncError}
+                </div>
+              )}
+            </div>
           )}
 
           {/* Direct Instant Language Switcher (1-Tap Arabic / English) */}

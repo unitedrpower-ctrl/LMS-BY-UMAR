@@ -1,14 +1,17 @@
-import React, { useState, useEffect } from 'react';
-import { User, Site, Attendance, Payroll, Complaint, Notice, DocumentItem, SystemSettings, Company } from './types';
+import React, { useState, useEffect, useRef } from 'react';
+import { User, Site, Attendance, Payroll, Complaint, Notice, DocumentItem, SystemSettings, Company, RolePermissionMatrix, RolePrivilegeKey } from './types';
 import { LanguageCode, I18nProvider } from './lib/i18n';
 import { 
   getInitialState, 
   saveToStorage, 
   STORAGE_KEYS, 
-  resetAllData 
+  resetAllData,
+  DEFAULT_ROLE_PERMISSIONS_MATRIX,
+  clearLocalEntityCache,
+  IS_CLIENT_PRODUCTION_MODE
 } from './lib/storage';
 import { HeaderBar } from './components/HeaderBar';
-import { Navigation } from './components/Navigation';
+import { Navigation, isSuperOwner } from './components/Navigation';
 
 // Views
 import { DashboardView } from './components/views/DashboardView';
@@ -47,7 +50,9 @@ import {
   getMyCompanyApi,
   getDocumentsApi,
   saveDocumentApi,
-  deleteDocumentApi
+  deleteDocumentApi,
+  getPermissionsMatrixApi,
+  savePermissionsMatrixApi
 } from './lib/api';
 
 export default function App() {
@@ -60,6 +65,9 @@ export default function App() {
   const [complaints, setComplaints] = useState<Complaint[]>(initial.complaints);
   const [notices, setNotices] = useState<Notice[]>(initial.notices);
   const [documents, setDocuments] = useState<DocumentItem[]>(initial.documents || []);
+  const [permissionsMatrix, setPermissionsMatrix] = useState<RolePermissionMatrix>(
+    initial.permissionsMatrix || DEFAULT_ROLE_PERMISSIONS_MATRIX
+  );
   const [currentLang, setCurrentLang] = useState<LanguageCode>(initial.currentLang || 'en');
   const [settings, setSettings] = useState<SystemSettings>(initial.settings || {
     currency: 'SAR',
@@ -72,6 +80,11 @@ export default function App() {
   const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
     return localStorage.getItem('lms_current_user_id') || initial.currentUserId;
   });
+  const usersRef = useRef<User[]>(users);
+  useEffect(() => {
+    usersRef.current = users;
+  }, [users]);
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
   
   // Single Dedicated Company State
   const [tenantCompany, setTenantCompany] = useState<Company | null>(() => {
@@ -97,7 +110,25 @@ export default function App() {
   });
 
   const [isMobileFrame, setIsMobileFrame] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname.toLowerCase();
+      const hash = window.location.hash.toLowerCase();
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = (params.get('tab') || '').toLowerCase();
+      if (
+        path.includes('access-matrix') ||
+        path.includes('accessmatrix') ||
+        hash.includes('access-matrix') ||
+        hash.includes('accessmatrix') ||
+        tabParam === 'accessmatrix' ||
+        tabParam === 'access-matrix'
+      ) {
+        return 'accessMatrix';
+      }
+    }
+    return 'dashboard';
+  });
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem('lms_theme') as 'light' | 'dark') || 'light';
@@ -117,11 +148,18 @@ export default function App() {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   };
 
-  // Load single-tenant datasets from backend
+  const showFeedback = (type: 'error' | 'success', message: string) => {
+    setActionFeedback({ type, message });
+    setTimeout(() => {
+      setActionFeedback((prev) => (prev?.message === message ? null : prev));
+    }, 5000);
+  };
+
+  // Load single-tenant datasets & persisted permissions matrix from backend
   useEffect(() => {
     const fetchBackendData = async () => {
       try {
-        const uContext = users.find(u => u.id === currentUserId) || undefined;
+        const uContext = usersRef.current.find(u => u.id === currentUserId) || undefined;
         const [
           backendUsers,
           backendSites,
@@ -129,7 +167,8 @@ export default function App() {
           backendPayrolls,
           backendComplaints,
           backendNotices,
-          backendDocuments
+          backendDocuments,
+          permissionsRes
         ] = await Promise.all([
           getUsersApi(uContext).catch(() => null),
           getSitesApi(uContext).catch(() => null),
@@ -137,16 +176,22 @@ export default function App() {
           getPayrollApi(uContext).catch(() => null),
           getComplaintsApi(uContext).catch(() => null),
           getNoticesApi(uContext).catch(() => null),
-          getDocumentsApi(uContext).catch(() => null)
+          getDocumentsApi(uContext).catch(() => null),
+          getPermissionsMatrixApi(uContext).catch(() => null)
         ]);
 
-        if (backendUsers && backendUsers.length > 0) setUsers(backendUsers);
-        if (backendSites && backendSites.length > 0) setSites(backendSites);
-        if (backendAttendance && backendAttendance.length > 0) setAttendance(backendAttendance);
-        if (backendPayrolls && backendPayrolls.length > 0) setPayrolls(backendPayrolls);
-        if (backendComplaints && backendComplaints.length > 0) setComplaints(backendComplaints);
-        if (backendNotices && backendNotices.length > 0) setNotices(backendNotices);
-        if (backendDocuments && backendDocuments.length > 0) setDocuments(backendDocuments);
+        if (Array.isArray(backendUsers) && (backendUsers.length > 0 || !currentUserId)) {
+          setUsers(backendUsers);
+        }
+        if (Array.isArray(backendSites)) setSites(backendSites);
+        if (Array.isArray(backendAttendance)) setAttendance(backendAttendance);
+        if (Array.isArray(backendPayrolls)) setPayrolls(backendPayrolls);
+        if (Array.isArray(backendComplaints)) setComplaints(backendComplaints);
+        if (Array.isArray(backendNotices)) setNotices(backendNotices);
+        if (Array.isArray(backendDocuments)) setDocuments(backendDocuments);
+        if (permissionsRes && permissionsRes.permissions) {
+          setPermissionsMatrix(permissionsRes.permissions);
+        }
 
         // Fetch dedicated single company settings
         try {
@@ -165,7 +210,7 @@ export default function App() {
     fetchBackendData();
   }, [currentUserId]);
 
-  // Real-Time Attendance & Worker Status Synchronization (SSE Stream + Polling Fallback)
+  // Real-Time Attendance, Permissions & Worker Status Synchronization (SSE Stream + Polling Fallback)
   useEffect(() => {
     if (!currentUserId) return;
 
@@ -194,6 +239,22 @@ export default function App() {
                 return Array.from(payMap.values());
               });
             }
+          } else if (data.type === 'PERMISSIONS_UPDATE' && data.permissions) {
+            setPermissionsMatrix(data.permissions);
+          } else if (data.type === 'DATA_PURGED') {
+            clearLocalEntityCache();
+            setSites([]);
+            setAttendance([]);
+            setPayrolls([]);
+            setComplaints([]);
+            setNotices([]);
+            setDocuments([]);
+            const u = usersRef.current.find(usr => usr.id === currentUserId) || undefined;
+            getUsersApi(u).then((freshUsers) => {
+              if (Array.isArray(freshUsers) && freshUsers.length > 0) {
+                setUsers(freshUsers);
+              }
+            }).catch(() => {});
           }
         } catch {
           // ignore keepalive or parse errors
@@ -203,16 +264,18 @@ export default function App() {
       console.warn("SSE connection error, relying on polling fallback:", sseErr);
     }
 
-    // Backup sync every 15 seconds for consistent live updates
+    // Backup sync every 15 seconds for consistent live updates across roles
     const pollInterval = setInterval(async () => {
       try {
-        const u = users.find(usr => usr.id === currentUserId) || undefined;
-        const [freshAtt, freshPay] = await Promise.all([
-          getAttendanceApi(u),
-          getPayrollApi(u)
+        const u = usersRef.current.find(usr => usr.id === currentUserId) || undefined;
+        const [freshAtt, freshPay, freshPerms] = await Promise.all([
+          getAttendanceApi(u).catch(() => null),
+          getPayrollApi(u).catch(() => null),
+          getPermissionsMatrixApi(u).catch(() => null)
         ]);
-        if (freshAtt && freshAtt.length > 0) setAttendance(freshAtt);
-        if (freshPay && freshPay.length > 0) setPayrolls(freshPay);
+        if (Array.isArray(freshAtt)) setAttendance(freshAtt);
+        if (Array.isArray(freshPay)) setPayrolls(freshPay);
+        if (freshPerms && freshPerms.permissions) setPermissionsMatrix(freshPerms.permissions);
       } catch {
         // silent polling ignore
       }
@@ -226,16 +289,16 @@ export default function App() {
 
   const handleRefreshUsers = async (): Promise<User[]> => {
     try {
-      const uContext = users.find(u => u.id === currentUserId) || undefined;
+      const uContext = usersRef.current.find(u => u.id === currentUserId) || undefined;
       const backendUsers = await getUsersApi(uContext);
-      if (backendUsers && backendUsers.length > 0) {
+      if (Array.isArray(backendUsers)) {
         setUsers(backendUsers);
         return backendUsers;
       }
     } catch (err: any) {
       console.warn("Failed to refresh users:", err.message);
     }
-    return users;
+    return usersRef.current;
   };
 
   // Sync to local storage
@@ -246,6 +309,7 @@ export default function App() {
   useEffect(() => saveToStorage(STORAGE_KEYS.COMPLAINTS, complaints), [complaints]);
   useEffect(() => saveToStorage(STORAGE_KEYS.NOTICES, notices), [notices]);
   useEffect(() => saveToStorage(STORAGE_KEYS.DOCUMENTS, documents), [documents]);
+  useEffect(() => saveToStorage(STORAGE_KEYS.PERMISSIONS_MATRIX, permissionsMatrix), [permissionsMatrix]);
   useEffect(() => saveToStorage(STORAGE_KEYS.SETTINGS, settings), [settings]);
   useEffect(() => saveToStorage(STORAGE_KEYS.CURRENT_USER_ID, currentUserId), [currentUserId]);
   useEffect(() => saveToStorage(STORAGE_KEYS.CURRENT_LANG, currentLang), [currentLang]);
@@ -253,22 +317,37 @@ export default function App() {
 
   // Current active user object or null if unauthenticated
   const currentUser = users.find((u) => u.id === currentUserId) || null;
+  const isOwnerUser = isSuperOwner(currentUser) || currentUser?.role === 'Owner';
 
-  // Enforce role-based route access controls
+  const hasPrivilege = (privilege: RolePrivilegeKey): boolean => {
+    if (!currentUser) return false;
+    if (isOwnerUser) return true;
+    return Boolean(permissionsMatrix[currentUser.role]?.[privilege]);
+  };
+
+  // Enforce role & Access Matrix route access controls (keep accessMatrix reachable so it renders its explicit 403 guard)
   useEffect(() => {
     if (!currentUser) return;
+    if (activeTab === 'accessMatrix') return;
+    const roleCanViewPayroll = isOwnerUser || currentUser.role === 'Labor' || Boolean(permissionsMatrix[currentUser.role]?.can_view_payroll);
+    const roleCanAddStaff = isOwnerUser || Boolean(permissionsMatrix[currentUser.role]?.can_add_staff_workers);
+
     if (currentUser.role === 'Labor') {
       const allowedLaborTabs = ['dashboard', 'attendance', 'payroll', 'complaints', 'notices', 'security'];
       if (!allowedLaborTabs.includes(activeTab)) {
         setActiveTab('dashboard');
       }
     } else if (currentUser.role === 'Site Supervisor') {
-      const allowedSupervisorTabs = ['dashboard', 'sites', 'attendance', 'payroll', 'complaints', 'notices', 'documents', 'security'];
+      const allowedSupervisorTabs = ['dashboard', 'sites', 'attendance', 'complaints', 'notices', 'documents', 'security'];
+      if (roleCanViewPayroll) allowedSupervisorTabs.push('payroll');
+      if (roleCanAddStaff) allowedSupervisorTabs.push('users');
       if (!allowedSupervisorTabs.includes(activeTab)) {
         setActiveTab('dashboard');
       }
+    } else if (!isOwnerUser && activeTab === 'payroll' && !roleCanViewPayroll) {
+      setActiveTab('dashboard');
     }
-  }, [currentUser, activeTab]);
+  }, [currentUser, activeTab, permissionsMatrix, isOwnerUser]);
 
   // Auth Handlers
   const handleLogin = (user: User) => {
@@ -324,81 +403,117 @@ export default function App() {
   };
 
   const handleSaveSite = async (newSite: Site) => {
-    setSites((prev) => {
-      const idx = prev.findIndex((s) => s.id === newSite.id);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = newSite;
-        return copy;
-      }
-      return [...prev, newSite];
-    });
-
     try {
       const saved = await saveSiteApi(newSite, currentUser || undefined);
-      if (saved && saved.id) {
-        setSites((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
-      }
+      setSites((prev) => {
+        const target = saved && saved.id ? saved : newSite;
+        const idx = prev.findIndex((s) => s.id === target.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = target;
+          return copy;
+        }
+        return [...prev, target];
+      });
+      showFeedback('success', `Site "${newSite.name}" saved.`);
     } catch (err: any) {
-      console.warn('[Save Site API]:', err.message);
+      showFeedback('error', err?.message || 'Permission denied or failed to save site.');
+      await handleRefreshData().catch(() => {});
     }
   };
 
   const handleRefreshData = async () => {
+    const uContext = usersRef.current.find(u => u.id === currentUserId) || undefined;
+    const results = await Promise.allSettled([
+      getUsersApi(uContext),
+      getSitesApi(uContext),
+      getAttendanceApi(uContext),
+      getPayrollApi(uContext),
+      getComplaintsApi(uContext),
+      getNoticesApi(uContext),
+      getDocumentsApi(uContext),
+      getPermissionsMatrixApi(uContext)
+    ]);
+
+    const val = <T,>(idx: number): T | null =>
+      results[idx].status === 'fulfilled' ? (results[idx] as PromiseFulfilledResult<T>).value : null;
+
+    const backendUsers = val<User[]>(0);
+    const backendSites = val<Site[]>(1);
+    const backendAttendance = val<Attendance[]>(2);
+    const backendPayrolls = val<Payroll[]>(3);
+    const backendComplaints = val<Complaint[]>(4);
+    const backendNotices = val<Notice[]>(5);
+    const backendDocuments = val<DocumentItem[]>(6);
+    const permissionsRes = val<{ permissions: RolePermissionMatrix }>(7);
+
+    // If core public/authenticated endpoints all rejected, surface sync failure to top-bar toast
+    if (results[0].status === 'rejected' && results[1].status === 'rejected' && results[7].status === 'rejected') {
+      throw new Error('Unable to reach backend server for live sync.');
+    }
+
+    if (Array.isArray(backendUsers) && (backendUsers.length > 0 || !currentUserId)) setUsers(backendUsers);
+    if (Array.isArray(backendSites)) setSites(backendSites);
+    if (Array.isArray(backendAttendance)) setAttendance(backendAttendance);
+    if (Array.isArray(backendPayrolls)) setPayrolls(backendPayrolls);
+    if (Array.isArray(backendComplaints)) setComplaints(backendComplaints);
+    if (Array.isArray(backendNotices)) setNotices(backendNotices);
+    if (Array.isArray(backendDocuments)) setDocuments(backendDocuments);
+    if (permissionsRes && permissionsRes.permissions) {
+      setPermissionsMatrix(permissionsRes.permissions);
+    }
+
     try {
-      const uContext = users.find(u => u.id === currentUserId) || undefined;
-      const [
-        backendUsers,
-        backendSites,
-        backendAttendance,
-        backendPayrolls,
-        backendComplaints,
-        backendNotices,
-        backendDocuments
-      ] = await Promise.all([
-        getUsersApi(uContext).catch(() => null),
-        getSitesApi(uContext).catch(() => null),
-        getAttendanceApi(uContext).catch(() => null),
-        getPayrollApi(uContext).catch(() => null),
-        getComplaintsApi(uContext).catch(() => null),
-        getNoticesApi(uContext).catch(() => null),
-        getDocumentsApi(uContext).catch(() => null)
-      ]);
-
-      if (backendUsers && backendUsers.length > 0) setUsers(backendUsers);
-      if (backendSites && backendSites.length > 0) setSites(backendSites);
-      if (backendAttendance && backendAttendance.length > 0) setAttendance(backendAttendance);
-      if (backendPayrolls && backendPayrolls.length > 0) setPayrolls(backendPayrolls);
-      if (backendComplaints && backendComplaints.length > 0) setComplaints(backendComplaints);
-      if (backendNotices && backendNotices.length > 0) setNotices(backendNotices);
-      if (backendDocuments && backendDocuments.length > 0) setDocuments(backendDocuments);
-
-      try {
-        const myCompRes = await getMyCompanyApi(uContext);
-        if (myCompRes && myCompRes.company) {
-          setTenantCompany(myCompRes.company);
-        }
-      } catch {
-        // ignore
+      const myCompRes = await getMyCompanyApi(uContext);
+      if (myCompRes && myCompRes.company) {
+        setTenantCompany(myCompRes.company);
       }
-    } catch (err: any) {
-      console.warn("Live sync error:", err.message);
+    } catch {
+      // ignore
     }
   };
 
+  const handleSavePermissionsMatrix = async (nextMatrix: RolePermissionMatrix): Promise<RolePermissionMatrix> => {
+    const res = await savePermissionsMatrixApi(nextMatrix, currentUser || undefined);
+    setPermissionsMatrix(res.permissions);
+    return res.permissions;
+  };
+
+  const handlePurgeComplete = async () => {
+    clearLocalEntityCache();
+    setSites([]);
+    setAttendance([]);
+    setPayrolls([]);
+    setComplaints([]);
+    setNotices([]);
+    setDocuments([]);
+    await handleRefreshData().catch(() => {});
+    showFeedback('success', 'All sample/company data purged. Master Owner and Access Matrix preserved.');
+  };
+
   const handleDeleteSite = async (siteId: string) => {
-    setSites(prev => prev.filter(s => s.id !== siteId));
-    setUsers(prev => prev.map(u => u.siteId === siteId ? { ...u, siteId: undefined } : u));
     try {
-      const uContext = users.find(u => u.id === currentUserId) || undefined;
+      const uContext = usersRef.current.find(u => u.id === currentUserId) || undefined;
       await deleteSiteApi(siteId, uContext);
+      setSites(prev => prev.filter(s => s.id !== siteId));
+      setUsers(prev => prev.map(u => u.siteId === siteId ? { ...u, siteId: undefined } : u));
+      showFeedback('success', 'Construction site permanently deleted.');
     } catch (err: any) {
-      console.warn("Delete site API error:", err.message);
+      showFeedback('error', err?.message || 'Permission denied or failed to delete site.');
+      await handleRefreshData().catch(() => {});
     }
   };
 
   const handleSaveAttendanceRecords = async (records: Attendance[]) => {
-    // 1. Update local state: if status is empty/None or _delete, remove record cleanly; otherwise update/insert
+    try {
+      await bulkUpdateAttendanceApi(records, currentUser || undefined);
+    } catch (e: any) {
+      showFeedback('error', e?.message || 'Permission denied or failed to update attendance.');
+      await handleRefreshAttendance();
+      return;
+    }
+
+    // Update local state after backend authorization succeeds
     let updatedAttendanceState: Attendance[] = [];
     setAttendance((prev) => {
       let copy = [...prev];
@@ -420,12 +535,6 @@ export default function App() {
       updatedAttendanceState = copy;
       return copy;
     });
-
-    try {
-      await bulkUpdateAttendanceApi(records, currentUser || undefined);
-    } catch (e: any) {
-      console.warn("Bulk attendance API update:", e.message);
-    }
 
     // Automated Recalculation of Monthly Salary
     records.forEach((rec) => {
@@ -569,26 +678,27 @@ export default function App() {
   };
 
   const handleSaveUser = async (user: User) => {
-    setUsers((prev) => {
-      const idx = prev.findIndex((u) => u.id === user.id);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = user;
-        return copy;
-      }
-      return [...prev, user];
-    });
-
     try {
-      await saveUserApi(user, currentUser || undefined);
+      const res = await saveUserApi(user, currentUser || undefined);
+      const savedUser = (res as any)?.user || user;
+      setUsers((prev) => {
+        const idx = prev.findIndex((u) => u.id === savedUser.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = savedUser;
+          return copy;
+        }
+        return [...prev, savedUser];
+      });
     } catch (e: any) {
-      console.warn("Save user warning:", e.message);
+      showFeedback('error', e?.message || 'Permission denied or failed to save user.');
+      await handleRefreshUsers();
     }
   };
 
   const handleDeleteUser = async (userId: string) => {
     if (!currentUser || (currentUser.role !== 'Super Admin' && currentUser.role !== 'Owner')) {
-      alert('Access Denied: Only Super Admin can permanently delete user records.');
+      showFeedback('error', 'Access Denied: Only Super Admin or Master Owner can permanently delete user records.');
       return;
     }
     setUsers((prev) => prev.filter((u) => u.id !== userId));
@@ -658,6 +768,8 @@ export default function App() {
             setActiveTab={setActiveTab}
             onRefreshAttendance={handleRefreshAttendance}
             onSaveAttendance={handleSaveAttendanceRecords}
+            canManageAttendance={hasPrivilege('can_manage_attendance')}
+            canViewPayroll={hasPrivilege('can_view_payroll') || currentUser.role === 'Labor'}
           />
         );
       case 'sites':
@@ -669,12 +781,18 @@ export default function App() {
             onSaveSite={handleSaveSite}
             onDeleteSite={handleDeleteSite}
             currentUserRole={currentUser.role}
+            canCreateSites={hasPrivilege('can_create_sites')}
+            canDeleteSites={hasPrivilege('can_delete_sites')}
           />
         );
       case 'accessMatrix':
         return (
           <AccessControlMatrixView
             currentUser={currentUser}
+            permissionsMatrix={permissionsMatrix}
+            onSavePermissionsMatrix={handleSavePermissionsMatrix}
+            onPurgeComplete={handlePurgeComplete}
+            isProductionMode={IS_CLIENT_PRODUCTION_MODE}
             lang={currentLang}
           />
         );
@@ -688,6 +806,7 @@ export default function App() {
             onSaveAttendance={handleSaveAttendanceRecords}
             payrolls={payrolls}
             onRefreshAttendance={handleRefreshAttendance}
+            canManageAttendance={hasPrivilege('can_manage_attendance')}
           />
         );
       case 'payroll':
@@ -702,6 +821,7 @@ export default function App() {
             settings={settings}
             tenantCompany={tenantCompany}
             onRefreshPayroll={handleRefreshPayroll}
+            canViewPayroll={hasPrivilege('can_view_payroll') || currentUser.role === 'Labor'}
           />
         );
       case 'complaints':
@@ -743,6 +863,7 @@ export default function App() {
             onDeleteUser={handleDeleteUser}
             onUpdatePassword={handleUpdatePassword}
             currentUserRole={currentUser.role}
+            canAddStaffWorkers={hasPrivilege('can_add_staff_workers')}
           />
         );
       case 'login_requests':
@@ -829,6 +950,7 @@ export default function App() {
                 setActiveTab={setActiveTab}
                 userRole={currentUser.role}
                 currentUser={currentUser}
+                permissionsMatrix={permissionsMatrix}
                 unresolvedCount={unresolvedComplaintsCount}
                 pendingLoginCount={users.filter(u => u.status === 'Pending').length}
                 lang={currentLang}
@@ -836,6 +958,15 @@ export default function App() {
 
               {/* Mobile Content Area */}
               <main className="flex-1 overflow-y-auto p-4 bg-slate-100 text-slate-900">
+                {actionFeedback && (
+                  <div className={`mb-3 p-3 rounded-xl border text-xs font-bold ${
+                    actionFeedback.type === 'error'
+                      ? 'bg-rose-50 border-rose-300 text-rose-800'
+                      : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  }`}>
+                    {actionFeedback.message}
+                  </div>
+                )}
                 <SubscriptionExpiredGuard 
                   currentUser={currentUser} 
                   company={tenantCompany || undefined}
@@ -879,12 +1010,22 @@ export default function App() {
               setActiveTab={setActiveTab}
               userRole={currentUser.role}
               currentUser={currentUser}
+              permissionsMatrix={permissionsMatrix}
               unresolvedCount={unresolvedComplaintsCount}
               pendingLoginCount={users.filter(u => u.status === 'Pending').length}
               lang={currentLang}
             />
 
             <main className="flex-1 w-full min-h-screen px-4 sm:px-6 lg:px-8 py-6">
+              {actionFeedback && (
+                <div className={`max-w-7xl mx-auto mb-4 p-3.5 rounded-2xl border text-xs font-bold shadow-sm ${
+                  actionFeedback.type === 'error'
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                }`}>
+                  {actionFeedback.message}
+                </div>
+              )}
               <SubscriptionExpiredGuard 
                 currentUser={currentUser} 
                 company={tenantCompany || undefined}

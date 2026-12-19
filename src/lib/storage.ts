@@ -1,4 +1,4 @@
-import { User, Site, Attendance, Payroll, Complaint, Notice, SystemSettings, DocumentItem } from '../types';
+import { User, Site, Attendance, Payroll, Complaint, Notice, SystemSettings, DocumentItem, RolePermissionMatrix } from '../types';
 import { LanguageCode } from './i18n';
 import { 
   INITIAL_USERS, 
@@ -11,6 +11,47 @@ import {
   INITIAL_DOCUMENTS
 } from '../data/mockData';
 
+export const CLIENT_APP_MODE = String((import.meta as any).env?.VITE_APP_MODE || 'production').trim().toLowerCase();
+export const IS_CLIENT_PRODUCTION_MODE = CLIENT_APP_MODE !== 'demo' && CLIENT_APP_MODE !== 'sample';
+
+export const DEFAULT_ROLE_PERMISSIONS_MATRIX: RolePermissionMatrix = {
+  'Owner': {
+    can_create_sites: true,
+    can_delete_sites: true,
+    can_add_staff_workers: true,
+    can_manage_attendance: true,
+    can_view_payroll: true
+  },
+  'Super Admin': {
+    can_create_sites: true,
+    can_delete_sites: true,
+    can_add_staff_workers: true,
+    can_manage_attendance: true,
+    can_view_payroll: true
+  },
+  'HR Admin': {
+    can_create_sites: false,
+    can_delete_sites: false,
+    can_add_staff_workers: true,
+    can_manage_attendance: true,
+    can_view_payroll: true
+  },
+  'Site Supervisor': {
+    can_create_sites: false,
+    can_delete_sites: false,
+    can_add_staff_workers: false,
+    can_manage_attendance: true,
+    can_view_payroll: false
+  },
+  'Labor': {
+    can_create_sites: false,
+    can_delete_sites: false,
+    can_add_staff_workers: false,
+    can_manage_attendance: false,
+    can_view_payroll: false
+  }
+};
+
 const STORAGE_KEYS = {
   USERS: 'labor_admin_users_v1',
   SITES: 'labor_admin_sites_v1',
@@ -20,6 +61,7 @@ const STORAGE_KEYS = {
   NOTICES: 'labor_admin_notices_v1',
   SETTINGS: 'labor_admin_settings_v1',
   DOCUMENTS: 'labor_admin_documents_v1',
+  PERMISSIONS_MATRIX: 'lms_role_permissions_matrix',
   CURRENT_USER_ID: 'labor_admin_current_user_id_v1',
   CURRENT_LANG: 'labor_admin_current_lang_v1',
   MOBILE_FRAME: 'labor_admin_mobile_frame_v1'
@@ -44,31 +86,56 @@ export const saveToStorage = <T>(key: string, value: T): void => {
 };
 
 export const getInitialState = () => {
+  const defaultUsers = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_USERS;
+  const defaultSites = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_SITES;
+  const defaultAttendance = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_ATTENDANCE;
+  const defaultPayrolls = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_PAYROLLS;
+  const defaultComplaints = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_COMPLAINTS;
+  const defaultNotices = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_NOTICES;
+  const defaultDocuments = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_DOCUMENTS;
+
   return {
-    users: loadFromStorage<User[]>(STORAGE_KEYS.USERS, INITIAL_USERS),
-    sites: loadFromStorage<Site[]>(STORAGE_KEYS.SITES, INITIAL_SITES),
-    attendance: loadFromStorage<Attendance[]>(STORAGE_KEYS.ATTENDANCE, INITIAL_ATTENDANCE),
-    payroll: loadFromStorage<Payroll[]>(STORAGE_KEYS.PAYROLL, INITIAL_PAYROLLS),
-    complaints: loadFromStorage<Complaint[]>(STORAGE_KEYS.COMPLAINTS, INITIAL_COMPLAINTS),
-    notices: loadFromStorage<Notice[]>(STORAGE_KEYS.NOTICES, INITIAL_NOTICES),
+    users: loadFromStorage<User[]>(STORAGE_KEYS.USERS, defaultUsers),
+    sites: loadFromStorage<Site[]>(STORAGE_KEYS.SITES, defaultSites),
+    attendance: loadFromStorage<Attendance[]>(STORAGE_KEYS.ATTENDANCE, defaultAttendance),
+    payroll: loadFromStorage<Payroll[]>(STORAGE_KEYS.PAYROLL, defaultPayrolls),
+    complaints: loadFromStorage<Complaint[]>(STORAGE_KEYS.COMPLAINTS, defaultComplaints),
+    notices: loadFromStorage<Notice[]>(STORAGE_KEYS.NOTICES, defaultNotices),
     settings: loadFromStorage<SystemSettings>(STORAGE_KEYS.SETTINGS, INITIAL_SETTINGS),
-    documents: loadFromStorage<DocumentItem[]>(STORAGE_KEYS.DOCUMENTS, INITIAL_DOCUMENTS),
+    documents: loadFromStorage<DocumentItem[]>(STORAGE_KEYS.DOCUMENTS, defaultDocuments),
+    permissionsMatrix: loadFromStorage<RolePermissionMatrix>(STORAGE_KEYS.PERMISSIONS_MATRIX, DEFAULT_ROLE_PERMISSIONS_MATRIX),
     currentUserId: loadFromStorage<string | null>(STORAGE_KEYS.CURRENT_USER_ID, null),
     currentLang: loadFromStorage<LanguageCode>(STORAGE_KEYS.CURRENT_LANG, 'en'),
     isMobileFrame: loadFromStorage<boolean>(STORAGE_KEYS.MOBILE_FRAME, false)
   };
 };
 
+export const clearLocalEntityCache = () => {
+  localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([]));
+  localStorage.setItem(STORAGE_KEYS.SITES, JSON.stringify([]));
+  localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify([]));
+  localStorage.setItem(STORAGE_KEYS.PAYROLL, JSON.stringify([]));
+  localStorage.setItem(STORAGE_KEYS.COMPLAINTS, JSON.stringify([]));
+  localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify([]));
+  localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify([]));
+};
+
 export const resetAllData = () => {
-  localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
-  localStorage.setItem(STORAGE_KEYS.SITES, JSON.stringify(INITIAL_SITES));
-  localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(INITIAL_ATTENDANCE));
-  localStorage.setItem(STORAGE_KEYS.PAYROLL, JSON.stringify(INITIAL_PAYROLLS));
-  localStorage.setItem(STORAGE_KEYS.COMPLAINTS, JSON.stringify(INITIAL_COMPLAINTS));
-  localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify(INITIAL_NOTICES));
-  localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(INITIAL_SETTINGS));
-  localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify(INITIAL_DOCUMENTS));
+  if (IS_CLIENT_PRODUCTION_MODE) {
+    clearLocalEntityCache();
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(INITIAL_SETTINGS));
+  } else {
+    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
+    localStorage.setItem(STORAGE_KEYS.SITES, JSON.stringify(INITIAL_SITES));
+    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(INITIAL_ATTENDANCE));
+    localStorage.setItem(STORAGE_KEYS.PAYROLL, JSON.stringify(INITIAL_PAYROLLS));
+    localStorage.setItem(STORAGE_KEYS.COMPLAINTS, JSON.stringify(INITIAL_COMPLAINTS));
+    localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify(INITIAL_NOTICES));
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(INITIAL_SETTINGS));
+    localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify(INITIAL_DOCUMENTS));
+  }
   localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
 };
 
 export { STORAGE_KEYS };
+

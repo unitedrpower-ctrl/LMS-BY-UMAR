@@ -29,6 +29,8 @@ interface SitesViewProps {
   onSaveSite: (site: Site) => void;
   onDeleteSite?: (siteId: string) => void;
   currentUserRole: string;
+  canCreateSites?: boolean;
+  canDeleteSites?: boolean;
 }
 
 export const SitesView: React.FC<SitesViewProps> = ({
@@ -37,8 +39,16 @@ export const SitesView: React.FC<SitesViewProps> = ({
   attendance = [],
   onSaveSite,
   onDeleteSite,
-  currentUserRole
+  currentUserRole,
+  canCreateSites,
+  canDeleteSites
 }) => {
+  const allowCreateSites = canCreateSites !== undefined
+    ? canCreateSites
+    : (currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin' || currentUserRole === 'Owner');
+  const allowDeleteSites = canDeleteSites !== undefined
+    ? canDeleteSites
+    : (currentUserRole === 'Super Admin' || currentUserRole === 'Owner');
   const { t } = useI18n();
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -328,11 +338,11 @@ export const SitesView: React.FC<SitesViewProps> = ({
             />
           </div>
 
-          {(currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin' || currentUserRole === 'Owner') && (
+          {allowCreateSites && (
             <button
               id="btn-add-new-site"
               onClick={handleOpenAddModal}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all"
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Create New Site
@@ -469,15 +479,17 @@ export const SitesView: React.FC<SitesViewProps> = ({
                   Client Man-Hours breakdown
                 </button>
 
-                {(currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin' || currentUserRole === 'Owner') && (
+                {(allowCreateSites || (allowDeleteSites && onDeleteSite)) && (
                   <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleOpenEditModal(site)}
-                      className="text-xs font-semibold text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
-                    >
-                      Edit
-                    </button>
-                    {onDeleteSite && (
+                    {allowCreateSites && (
+                      <button
+                        onClick={() => handleOpenEditModal(site)}
+                        className="text-xs font-semibold text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {allowDeleteSites && onDeleteSite && (
                       <button
                         onClick={() => {
                           setSiteToDelete(site);

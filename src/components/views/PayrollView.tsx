@@ -40,6 +40,7 @@ interface PayrollViewProps {
   settings?: SystemSettings;
   tenantCompany?: Company | null;
   onRefreshPayroll?: () => Promise<void>;
+  canViewPayroll?: boolean;
 }
 
 export const PayrollView: React.FC<PayrollViewProps> = ({
@@ -51,7 +52,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
   currentUser,
   settings,
   tenantCompany,
-  onRefreshPayroll
+  onRefreshPayroll,
+  canViewPayroll = true
 }) => {
   const { t } = useI18n();
   const [selectedMonth, setSelectedMonth] = useState('2026-07');
@@ -66,6 +68,18 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
   const [editingPayroll, setEditingPayroll] = useState<Partial<Payroll> | null>(null);
 
   const isLaborUser = currentUser?.role === 'Labor' || currentUserRole === 'Labor';
+  const isOwnerUser = currentUser?.role === 'Owner' || currentUserRole === 'Owner';
+
+  if (!isLaborUser && !isOwnerUser && !canViewPayroll) {
+    return (
+      <div className="p-8 max-w-xl mx-auto mt-10 bg-white border border-rose-200 rounded-3xl shadow-lg text-center space-y-3">
+        <h3 className="text-xl font-black text-slate-900">403 • Payroll Access Restricted</h3>
+        <p className="text-xs text-slate-600">
+          Your role ({currentUserRole}) currently does not have <code className="font-mono text-rose-600">can_view_payroll</code> permission in the Super Owner Access Control Matrix.
+        </p>
+      </div>
+    );
+  }
 
   // Collect unique sponsors from users list
   const uniqueSponsors = Array.from(
@@ -383,7 +397,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
           </p>
         </div>
 
-        {(currentUserRole === 'Super Admin' || currentUserRole === 'HR Admin' || currentUserRole === 'Owner') && (
+        {!isLaborUser && (isOwnerUser || canViewPayroll) && (
           <div className="flex items-center gap-2 flex-wrap">
             <button
               id="btn-refresh-sync-payroll"

@@ -1,4 +1,4 @@
-import { User, Site, Attendance, Payroll, Complaint, Notice, RoleInvitation, UserRole, Company, SubscriptionPlanType, DocumentItem } from '../types';
+import { User, Site, Attendance, Payroll, Complaint, Notice, RoleInvitation, UserRole, Company, SubscriptionPlanType, DocumentItem, RolePermissionMatrix } from '../types';
 
 /**
  * API Service Layer for Express Backend Routes (/api/*)
@@ -1018,6 +1018,45 @@ export async function refreshPayrollSyncApi(monthYear: string, currentUser?: Use
     body: JSON.stringify({ monthYear })
   }, currentUser);
 }
+
+// 20. Persistent Access Control Matrix & Super Owner Production Purge APIs
+export async function getPermissionsMatrixApi(currentUser?: User): Promise<{
+  success: boolean;
+  permissions: RolePermissionMatrix;
+  appMode?: string;
+  isProductionMode?: boolean;
+  updatedAt?: string;
+}> {
+  return fetchApi('/api/permissions-matrix', {}, currentUser);
+}
+
+export async function savePermissionsMatrixApi(
+  permissions: RolePermissionMatrix,
+  currentUser?: User
+): Promise<{
+  success: boolean;
+  permissions: RolePermissionMatrix;
+  message?: string;
+  updatedAt?: string;
+}> {
+  return fetchApi('/api/permissions-matrix', {
+    method: 'PUT',
+    body: JSON.stringify({ permissions })
+  }, currentUser);
+}
+
+export async function purgeSampleDataApi(currentUser?: User): Promise<{
+  success: boolean;
+  message: string;
+  clearedCounts?: Record<string, number>;
+  ownerPreserved?: boolean;
+}> {
+  return fetchApi('/api/owner/purge-sample-data', {
+    method: 'POST',
+    body: JSON.stringify({ confirmPhrase: 'PURGE' })
+  }, currentUser);
+}
+
 
 
 
