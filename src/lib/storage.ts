@@ -1,4 +1,4 @@
-import { User, Site, Attendance, Payroll, Complaint, Notice, SystemSettings, DocumentItem, RolePermissionMatrix } from '../types';
+import { User, Site, Attendance, Payroll, Complaint, Notice, SystemSettings, DocumentItem, RolePermissionMatrix, Company } from '../types';
 import { LanguageCode } from './i18n';
 import { 
   INITIAL_USERS, 
@@ -13,6 +13,41 @@ import {
 
 export const CLIENT_APP_MODE = String((import.meta as any).env?.VITE_APP_MODE || 'production').trim().toLowerCase();
 export const IS_CLIENT_PRODUCTION_MODE = CLIENT_APP_MODE !== 'demo' && CLIENT_APP_MODE !== 'sample';
+
+export const DEFAULT_PRODUCTION_COMPANY: Company = {
+  id: 'comp-001',
+  name: 'Company Workspace',
+  companyCode: 'COMP-001',
+  company_code: 'COMP-001',
+  crNumber: '',
+  address: '',
+  logoUrl: '',
+  adminName: 'Master Owner',
+  adminEmail: '',
+  planType: 'CUSTOM_ENTERPRISE',
+  subscriptionStartDate: '2024-01-01',
+  subscriptionEndDate: '2099-12-31',
+  maxLaborersAllowed: 99999,
+  status: 'Active',
+  pricePaidSar: 0,
+  contactPhone: '',
+  createdAt: '2024-01-01 00:00'
+};
+
+export function isSampleCompanyText(value?: string | null): boolean {
+  const norm = String(value || '').trim().toLowerCase();
+  if (!norm) return false;
+  return (
+    norm.includes('al-bawani') ||
+    norm.includes('al bawani') ||
+    norm.includes('al-bawardi') ||
+    norm === 'baw-001' ||
+    norm === '1010892741' ||
+    norm === 'king fahd road, olaya district, riyadh, saudi arabia' ||
+    norm === 'sitelabor workforce' ||
+    norm === 'sitelabor workforce official payslip'
+  );
+}
 
 export const DEFAULT_ROLE_PERMISSIONS_MATRIX: RolePermissionMatrix = {
   'Owner': {
@@ -61,6 +96,7 @@ const STORAGE_KEYS = {
   NOTICES: 'labor_admin_notices_v1',
   SETTINGS: 'labor_admin_settings_v1',
   DOCUMENTS: 'labor_admin_documents_v1',
+  COMPANY: 'lms_tenant_company_v1',
   PERMISSIONS_MATRIX: 'lms_role_permissions_matrix',
   CURRENT_USER_ID: 'labor_admin_current_user_id_v1',
   CURRENT_LANG: 'labor_admin_current_lang_v1',
@@ -85,7 +121,44 @@ export const saveToStorage = <T>(key: string, value: T): void => {
   }
 };
 
+export const clearStaleCompanyBrandingStorage = () => {
+  try {
+    const legacyKeys = [
+      'companyName',
+      'company_name',
+      'lms_company_name',
+      'tenant_company',
+      'tenantCompany',
+      'companyCode',
+      'company_code',
+      'crNumber',
+      'companyLogo'
+    ];
+    for (const k of legacyKeys) {
+      localStorage.removeItem(k);
+      sessionStorage.removeItem(k);
+    }
+
+    const cachedRaw = localStorage.getItem(STORAGE_KEYS.COMPANY);
+    if (cachedRaw) {
+      const parsed = JSON.parse(cachedRaw) as Partial<Company>;
+      if (
+        isSampleCompanyText(parsed?.name) ||
+        isSampleCompanyText(parsed?.crNumber) ||
+        isSampleCompanyText(parsed?.companyCode) ||
+        isSampleCompanyText(parsed?.address)
+      ) {
+        localStorage.removeItem(STORAGE_KEYS.COMPANY);
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+};
+
 export const getInitialState = () => {
+  clearStaleCompanyBrandingStorage();
+
   const defaultUsers = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_USERS;
   const defaultSites = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_SITES;
   const defaultAttendance = IS_CLIENT_PRODUCTION_MODE ? [] : INITIAL_ATTENDANCE;
@@ -103,6 +176,7 @@ export const getInitialState = () => {
     notices: loadFromStorage<Notice[]>(STORAGE_KEYS.NOTICES, defaultNotices),
     settings: loadFromStorage<SystemSettings>(STORAGE_KEYS.SETTINGS, INITIAL_SETTINGS),
     documents: loadFromStorage<DocumentItem[]>(STORAGE_KEYS.DOCUMENTS, defaultDocuments),
+    company: loadFromStorage<Company | null>(STORAGE_KEYS.COMPANY, null),
     permissionsMatrix: loadFromStorage<RolePermissionMatrix>(STORAGE_KEYS.PERMISSIONS_MATRIX, DEFAULT_ROLE_PERMISSIONS_MATRIX),
     currentUserId: loadFromStorage<string | null>(STORAGE_KEYS.CURRENT_USER_ID, null),
     currentLang: loadFromStorage<LanguageCode>(STORAGE_KEYS.CURRENT_LANG, 'en'),
@@ -118,11 +192,13 @@ export const clearLocalEntityCache = () => {
   localStorage.setItem(STORAGE_KEYS.COMPLAINTS, JSON.stringify([]));
   localStorage.setItem(STORAGE_KEYS.NOTICES, JSON.stringify([]));
   localStorage.setItem(STORAGE_KEYS.DOCUMENTS, JSON.stringify([]));
+  clearStaleCompanyBrandingStorage();
 };
 
 export const resetAllData = () => {
   if (IS_CLIENT_PRODUCTION_MODE) {
     clearLocalEntityCache();
+    localStorage.removeItem(STORAGE_KEYS.COMPANY);
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(INITIAL_SETTINGS));
   } else {
     localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));

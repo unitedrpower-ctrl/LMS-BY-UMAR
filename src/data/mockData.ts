@@ -3,13 +3,13 @@ import { User, Site, Attendance, Payroll, Complaint, Notice, SystemSettings, Doc
 export const INITIAL_COMPANIES: Company[] = [
   {
     id: 'comp-001',
-    name: 'Al-Bawani Contracting Co.',
-    companyCode: 'BAW-001',
-    company_code: 'BAW-001',
-    crNumber: '1010892741',
-    address: 'King Fahd Road, Olaya District, Riyadh, Saudi Arabia',
-    logoUrl: '/lms_by_umar_icon.jpg',
-    adminName: 'Umar Chaudhary',
+    name: 'Company Workspace',
+    companyCode: 'COMP-001',
+    company_code: 'COMP-001',
+    crNumber: '',
+    address: '',
+    logoUrl: '',
+    adminName: 'Master Owner',
     adminEmail: 'unitedrpower@gmail.com',
     planType: 'CUSTOM_ENTERPRISE',
     subscriptionStartDate: '2024-01-01',
@@ -17,7 +17,7 @@ export const INITIAL_COMPANIES: Company[] = [
     maxLaborersAllowed: 99999,
     status: 'Active',
     pricePaidSar: 0,
-    contactPhone: '+966 50 111 2222',
+    contactPhone: '',
     createdAt: '2024-01-01 00:00'
   }
 ];

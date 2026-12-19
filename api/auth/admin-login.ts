@@ -104,10 +104,10 @@ export default async function handler(req: any, res: any) {
   const token = `jwt-admin-${matched.id}-${Date.now()}`;
   const company = {
     id: 'comp-001',
-    name: 'Al-Bawani Contracting Co.',
-    crNumber: '1010892741',
-    address: 'King Fahd Road, Olaya District, Riyadh, Saudi Arabia',
-    logoUrl: '/lms_by_umar_icon.jpg'
+    name: process.env.COMPANY_NAME || 'Company Workspace',
+    crNumber: process.env.COMPANY_CR || '',
+    address: process.env.COMPANY_ADDRESS || '',
+    logoUrl: ''
   };
 
   return res.status(200).json({

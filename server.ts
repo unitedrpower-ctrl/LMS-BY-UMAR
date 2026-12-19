@@ -174,6 +174,64 @@ export const DATABASE_SCHEMA_CONFIG = {
 export const APP_MODE = (process.env.APP_MODE || process.env.VITE_APP_MODE || 'production').trim().toLowerCase();
 export const IS_PRODUCTION_MODE = APP_MODE !== 'demo' && APP_MODE !== 'sample';
 
+export const DEFAULT_PRODUCTION_COMPANY: Company = {
+  id: 'comp-001',
+  name: (process.env.COMPANY_NAME || 'Company Workspace').trim(),
+  companyCode: 'COMP-001',
+  company_code: 'COMP-001',
+  crNumber: (process.env.COMPANY_CR || '').trim(),
+  address: (process.env.COMPANY_ADDRESS || '').trim(),
+  logoUrl: '',
+  adminName: 'Master Owner',
+  adminEmail: (process.env.OWNER_EMAIL || 'unitedrpower@gmail.com').trim().toLowerCase(),
+  planType: 'CUSTOM_ENTERPRISE',
+  subscriptionStartDate: '2024-01-01',
+  subscriptionEndDate: '2099-12-31',
+  maxLaborersAllowed: 99999,
+  status: 'Active',
+  pricePaidSar: 0,
+  contactPhone: '',
+  createdAt: '2024-01-01 00:00'
+};
+
+export function isSampleCompanyString(val?: string | null): boolean {
+  const norm = String(val || '').trim().toLowerCase();
+  if (!norm) return false;
+  return (
+    norm.includes('al-bawani') ||
+    norm.includes('al bawani') ||
+    norm.includes('al-bawardi') ||
+    norm === 'baw-001' ||
+    norm === '1010892741' ||
+    norm === 'king fahd road, olaya district, riyadh, saudi arabia' ||
+    norm === '+966 50 111 2222' ||
+    norm === 'sitelabor workforce'
+  );
+}
+
+export function cleanSampleCompanyFields(comp: Company, clearPlaceholderLogo: boolean = true): Company {
+  if (isSampleCompanyString(comp.name) || !String(comp.name || '').trim()) {
+    comp.name = DEFAULT_PRODUCTION_COMPANY.name;
+  }
+  if (isSampleCompanyString(comp.companyCode) || isSampleCompanyString(comp.company_code)) {
+    comp.companyCode = 'COMP-001';
+    comp.company_code = 'COMP-001';
+  }
+  if (isSampleCompanyString(comp.crNumber)) {
+    comp.crNumber = '';
+  }
+  if (isSampleCompanyString(comp.address)) {
+    comp.address = '';
+  }
+  if (isSampleCompanyString(comp.contactPhone)) {
+    comp.contactPhone = '';
+  }
+  if (clearPlaceholderLogo && (comp.logoUrl === '/lms_by_umar_icon.jpg' || comp.logoUrl === '/logo.jpg')) {
+    comp.logoUrl = '';
+  }
+  return comp;
+}
+
 export const DEFAULT_ROLE_PERMISSIONS_MATRIX: RolePermissionMatrix = {
   'Owner': {
     can_create_sites: true,
@@ -292,8 +350,11 @@ export function loadDatabaseStateFromDisk() {
       const parsed = JSON.parse(fileData);
       if (parsed.companies && Array.isArray(parsed.companies) && parsed.companies.length > 0) {
         companies = parsed.companies;
+        if (IS_PRODUCTION_MODE && companies[0] && !companies[0].updatedAt) {
+          cleanSampleCompanyFields(companies[0], true);
+        }
       } else {
-        companies = [...INITIAL_COMPANIES];
+        companies = IS_PRODUCTION_MODE ? [{ ...DEFAULT_PRODUCTION_COMPANY }] : [...INITIAL_COMPANIES];
       }
       if (parsed.users && Array.isArray(parsed.users)) {
         users = parsed.users;
@@ -333,7 +394,7 @@ export function loadDatabaseStateFromDisk() {
       console.log(`[DATABASE PERSISTENCE SUCCESS] (${APP_MODE.toUpperCase()}): Restored ${companies.length} companies, ${users.length} users, ${sites.length} sites, ${documents.length} documents from permanent storage.`);
     } else {
       console.log(`[DATABASE INITIALIZATION] (${APP_MODE.toUpperCase()}): Creating clean database store (${IS_PRODUCTION_MODE ? 'LIVE/PRODUCTION' : 'DEMO'})...`);
-      companies = [...INITIAL_COMPANIES];
+      companies = IS_PRODUCTION_MODE ? [{ ...DEFAULT_PRODUCTION_COMPANY }] : [...INITIAL_COMPANIES];
       users = emptyOrSeed(INITIAL_USERS);
       sites = emptyOrSeed(INITIAL_SITES);
       attendanceRecords = emptyOrSeed(INITIAL_ATTENDANCE);
@@ -347,7 +408,7 @@ export function loadDatabaseStateFromDisk() {
     }
   } catch (err: any) {
     console.error('[DATABASE LOAD WARNING]: Failed to load DB state:', err.message);
-    companies = [...INITIAL_COMPANIES];
+    companies = IS_PRODUCTION_MODE ? [{ ...DEFAULT_PRODUCTION_COMPANY }] : [...INITIAL_COMPANIES];
     users = emptyOrSeed(INITIAL_USERS);
     sites = emptyOrSeed(INITIAL_SITES);
     attendanceRecords = emptyOrSeed(INITIAL_ATTENDANCE);
@@ -432,7 +493,9 @@ export function runDatabaseMigrationCleanup() {
   
   // Ensure dedicated single company config exists
   if (companies.length === 0) {
-    companies = [...INITIAL_COMPANIES];
+    companies = IS_PRODUCTION_MODE ? [{ ...DEFAULT_PRODUCTION_COMPANY }] : [...INITIAL_COMPANIES];
+  } else if (IS_PRODUCTION_MODE && companies[0] && !companies[0].updatedAt) {
+    cleanSampleCompanyFields(companies[0], true);
   }
 
   // Only seed sample/demo records if explicitly running in demo mode
@@ -660,7 +723,7 @@ export async function sendClientInvitationEmail(params: {
       <!-- Banner Header -->
       <div style="background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%); padding: 32px 24px; text-align: center; border-bottom: 2px solid #3b82f6;">
         <div style="display: inline-block; background-color: #0f172a; padding: 10px 18px; border-radius: 9999px; border: 1px solid #3b82f6; margin-bottom: 12px;">
-          <span style="color: #60a5fa; font-weight: 900; font-size: 14px; letter-spacing: 1px;">LMS BY UMAR</span>
+          <span style="color: #60a5fa; font-weight: 900; font-size: 14px; letter-spacing: 1px;">${params.companyName || DEFAULT_PRODUCTION_COMPANY.name}</span>
         </div>
         <h1 style="color: #ffffff; font-size: 24px; font-weight: 800; margin: 0; letter-spacing: -0.5px;">Workspace Onboarded Successfully</h1>
         <p style="color: #94a3b8; font-size: 14px; margin-top: 6px;">Labor, Attendance & HR Enterprise Management Platform</p>
@@ -670,7 +733,7 @@ export async function sendClientInvitationEmail(params: {
       <div style="padding: 32px 28px;">
         <p style="font-size: 16px; color: #f8fafc; font-weight: 600; margin-top: 0;">Hello ${params.adminName},</p>
         <p style="font-size: 14px; color: #cbd5e1; line-height: 1.6;">
-          Your company has been successfully onboarded onto LMS SaaS. Your tenant configuration is ready.
+          You have been granted workspace access for <strong style="color: #ffffff;">${params.companyName}</strong>. Your tenant configuration is ready.
         </p>
 
         <!-- Company & Subscription Card -->
@@ -740,8 +803,8 @@ export async function sendClientInvitationEmail(params: {
 
       <!-- Footer -->
       <div style="background-color: #0f172a; padding: 20px; text-align: center; border-top: 1px solid #334155; font-size: 11px; color: #64748b;">
-        <p style="margin: 0;">Automated Onboarding Dispatch Service • LMS by Umar Enterprise Systems</p>
-        <p style="margin: 4px 0 0 0;">Platform Owner & System Administrator: Umar Chaudhary (unitedrpower@gmail.com)</p>
+        <p style="margin: 0;">Automated Onboarding Dispatch Service • ${params.companyName}</p>
+        <p style="margin: 4px 0 0 0;">Platform Owner & System Administrator: ${DEFAULT_PRODUCTION_COMPANY.adminEmail}</p>
       </div>
 
     </div>
@@ -751,7 +814,7 @@ export async function sendClientInvitationEmail(params: {
 
   const emailRes = await sendEmail({
     to: params.adminEmail,
-    subject: `[LMS by Umar] Welcome to LMS SaaS - Workspace Credentials for ${params.companyName}`,
+    subject: `[${params.companyName}] Workspace Credentials & Role Invitation`,
     html: htmlContent
   });
 
@@ -939,10 +1002,11 @@ interface SSEClient {
 const sseClients: SSEClient[] = [];
 
 export function broadcastAttendanceEvent(data: {
-  type: 'ATTENDANCE_UPDATE' | 'PAYROLL_REFRESH_SYNC' | 'PERMISSIONS_UPDATE' | 'DATA_PURGED';
+  type: 'ATTENDANCE_UPDATE' | 'PAYROLL_REFRESH_SYNC' | 'PERMISSIONS_UPDATE' | 'DATA_PURGED' | 'COMPANY_UPDATE';
   attendance: Attendance[];
   recalculatedPayrolls?: Payroll[];
   permissions?: RolePermissionMatrix;
+  company?: Company;
   companyId?: string;
   timestamp?: string;
 }) {
@@ -1213,7 +1277,10 @@ async function startServer() {
     documents = [];
 
     if (companies.length === 0) {
-      companies = [...INITIAL_COMPANIES];
+      companies = [{ ...DEFAULT_PRODUCTION_COMPANY }];
+    } else {
+      const cleanedPrimary = cleanSampleCompanyFields({ ...companies[0] }, true);
+      companies = [cleanedPrimary];
     }
 
     ensureOwnerAccountSeeded();
@@ -1224,6 +1291,7 @@ async function startServer() {
       attendance: [],
       recalculatedPayrolls: [],
       permissions: rolePermissionsMatrix,
+      company: companies[0],
       companyId: 'comp-001',
       timestamp: new Date().toISOString()
     });
@@ -1231,8 +1299,9 @@ async function startServer() {
     res.json({
       success: true,
       ownerPreserved: true,
+      company: companies[0],
       clearedCounts,
-      message: 'All sample and demo records permanently purged. Master Owner account and Access Matrix rules preserved.'
+      message: 'All sample and demo records permanently purged. Master Owner account, real company profile, and Access Matrix rules preserved.'
     });
   });
 
@@ -1290,7 +1359,10 @@ async function startServer() {
 
   // Get Dedicated Company Profile & Settings
   app.get(['/api/tenant/my-company', '/api/tenant/company', '/api/company'], (req: AuthenticatedRequest, res) => {
-    const comp = companies[0] || INITIAL_COMPANIES[0];
+    if (companies.length === 0) {
+      companies = [{ ...DEFAULT_PRODUCTION_COMPANY }];
+    }
+    const comp = companies[0];
     const workerCount = users.filter(u => u.role === 'Labor').length;
     const staffCount = users.length;
 
@@ -1306,7 +1378,10 @@ async function startServer() {
 
   // Update Dedicated Company Settings (CR Number, Address, Logo, Name, Phone)
   app.put(['/api/tenant/company-settings', '/api/tenant/company/settings', '/api/company/settings'], (req: AuthenticatedRequest, res) => {
-    const comp = companies[0] || INITIAL_COMPANIES[0];
+    if (companies.length === 0) {
+      companies = [{ ...DEFAULT_PRODUCTION_COMPANY }];
+    }
+    const comp = companies[0];
     const { crNumber, address, logoUrl, name, contactPhone } = req.body;
     if (crNumber !== undefined) comp.crNumber = String(crNumber).trim();
     if (address !== undefined) comp.address = String(address).trim();
@@ -1316,6 +1391,14 @@ async function startServer() {
     comp.updatedAt = new Date().toISOString();
 
     saveDatabaseStateToDisk();
+
+    broadcastAttendanceEvent({
+      type: 'COMPANY_UPDATE',
+      attendance: [],
+      company: comp,
+      companyId: comp.id || 'comp-001',
+      timestamp: comp.updatedAt
+    });
 
     res.json({
       success: true,
@@ -2204,7 +2287,7 @@ Platform Administration • LMS by Umar`;
       return res.status(403).json({ error: `🔴 Account ${user.status}: Please contact HR or Super Admin to reactivate your profile.` });
     }
 
-    const company = companies.find(c => c.id === user.companyId) || companies[0] || INITIAL_COMPANIES[0];
+    const company = companies.find(c => c.id === user.companyId) || companies[0] || DEFAULT_PRODUCTION_COMPANY;
     const token = `jwt-admin-${user.id}-${Date.now()}`;
 
     return res.json({
@@ -2304,7 +2387,7 @@ Platform Administration • LMS by Umar`;
     inv.acceptedUserId = user.id;
     saveDatabaseStateToDisk();
 
-    const company = companies.find(c => c.id === user.companyId) || companies[0] || INITIAL_COMPANIES[0];
+    const company = companies.find(c => c.id === user.companyId) || companies[0] || DEFAULT_PRODUCTION_COMPANY;
     const tokenStr = `jwt-admin-${user.id}-${Date.now()}`;
 
     return res.json({
@@ -2368,7 +2451,7 @@ Platform Administration • LMS by Umar`;
       return res.status(403).json({ error: `Worker account is ${worker.status.toLowerCase()}. Access denied.` });
     }
 
-    const company = companies[0] || INITIAL_COMPANIES[0];
+    const company = companies[0] || DEFAULT_PRODUCTION_COMPANY;
     const token = `jwt-worker-${worker.id}-${Date.now()}`;
 
     return res.json({
@@ -2473,10 +2556,12 @@ Platform Administration • LMS by Umar`;
     const baseUrl = getAppBaseUrl(req);
     const inviteUrl = `${baseUrl}/register?token=${token}&company=${targetCompanyId || targetCompany?.id || 'comp-001'}`;
 
+    const orgName = targetCompany?.name || DEFAULT_PRODUCTION_COMPANY.name;
+
     // AUTOMATIC BACKGROUND EMAIL DISPATCH (Non-blocking)
     setImmediate(() => {
       sendClientInvitationEmail({
-        companyName: targetCompany?.name || 'LMS Enterprise Workspace',
+        companyName: orgName,
         adminName: normalizedEmail.split('@')[0],
         adminEmail: normalizedEmail,
         planType: targetCompany?.planType || 'STANDARD',
@@ -2490,22 +2575,24 @@ Platform Administration • LMS by Umar`;
       }).catch(err => console.error('[Background Role Invite Email Error]:', err));
     });
 
-    const emailBody = `Subject: [LMS by Umar] Official Role Invitation: ${role} Access
+    const emailBody = `Subject: [${orgName}] Official Role Invitation: ${role} Access
 
 Hello,
 
-You have been invited by ${newInv.invitedBy} to join LMS by Umar as "${role}".
+You have been invited by ${newInv.invitedBy} to join ${orgName} as "${role}".
+
+Temporary Password: ${tempPassword}
 
 Invitation Link:
 ${inviteUrl}
 
 Instructions:
-1. Open the link above or click "Continue with Google" on the LMS login page.
-2. Sign in with your invited Gmail address (${normalizedEmail}).
-3. Upon authentication, your account will automatically be granted the "${role}" role with active status immediately, bypassing manual approval queues.
+1. Open the link above or sign in on the ${orgName} portal.
+2. Sign in with your invited email address (${normalizedEmail}) and Temporary Password above.
+3. Upon first login, you will set your permanent password and immediately access your "${role}" workspace.
 
 Regards,
-System Administration • LMS by Umar`;
+System Administration • ${orgName}`;
 
     res.status(201).json({
       success: true,
@@ -3465,8 +3552,9 @@ System Administration • LMS by Umar`;
       });
     }
 
+    const exportOrgName = companies[0]?.name || DEFAULT_PRODUCTION_COMPANY.name;
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'SiteLabor HR & Payroll Enterprise System';
+    workbook.creator = `${exportOrgName} HR & Payroll System`;
     workbook.lastModifiedBy = req.currentUser?.name || 'Super Admin';
     workbook.created = new Date();
 
@@ -3477,7 +3565,7 @@ System Administration • LMS by Umar`;
     // Title Banner
     worksheet.mergeCells('A1:N1');
     const titleCell = worksheet.getCell('A1');
-    titleCell.value = `SITELABOR WORKFORCE ${sheetTitle} REPORT - ${targetMonth} (SAR CURRENCY)`;
+    titleCell.value = `${exportOrgName.toUpperCase()} - ${sheetTitle} REPORT - ${targetMonth} (SAR CURRENCY)`;
     titleCell.font = { name: 'Arial', size: 15, bold: true, color: { argb: 'FFFFFF' } };
     titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: '0F172A' } };
     titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
@@ -3642,8 +3730,9 @@ System Administration • LMS by Umar`;
 
     const laborUsers = users.filter(u => u.role === 'Labor' || u.role === 'Site Supervisor');
 
+    const exportOrgName = companies[0]?.name || DEFAULT_PRODUCTION_COMPANY.name;
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'SiteLabor HR & Payroll Enterprise System';
+    workbook.creator = `${exportOrgName} HR & Payroll System`;
     workbook.lastModifiedBy = req.currentUser?.name || 'Super Admin';
     workbook.created = new Date();
 

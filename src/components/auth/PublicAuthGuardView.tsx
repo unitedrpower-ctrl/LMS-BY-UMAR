@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User, UserRole, RoleInvitation } from '../../types';
+import { User, UserRole, RoleInvitation, Company } from '../../types';
 import { LanguageCode, getTranslation } from '../../lib/i18n';
 import { 
   Lock, 
@@ -26,7 +26,8 @@ import {
   requestPasswordResetApi, 
   resetPasswordApi,
   validateInvitationApi,
-  activateInvitationApi
+  activateInvitationApi,
+  getMyCompanyApi
 } from '../../lib/api';
 
 interface PublicAuthGuardViewProps {
@@ -34,6 +35,7 @@ interface PublicAuthGuardViewProps {
   onLogin: (user: User) => void;
   onSignUp: (newUser: User) => void;
   onRefreshUsers?: () => Promise<User[]>;
+  tenantCompany?: Company | null;
   lang?: LanguageCode;
   onLanguageChange?: (lang: LanguageCode) => void;
 }
@@ -43,12 +45,15 @@ export const PublicAuthGuardView: React.FC<PublicAuthGuardViewProps> = ({
   onLogin,
   onSignUp,
   onRefreshUsers,
+  tenantCompany,
   lang = 'en',
   onLanguageChange
 }) => {
   const t = (key: string, fallback?: string) => getTranslation(lang, key, fallback);
 
   const [activeTab, setActiveTab] = useState<'adminLogin' | 'workerLogin' | 'signUp' | 'forgotPassword' | 'resetPassword' | 'activateInvite'>('adminLogin');
+  const [fetchedCompanyName, setFetchedCompanyName] = useState<string>('');
+  const activeCompanyName = tenantCompany?.name || fetchedCompanyName || 'Company Workspace';
 
   // Form States
   const [emailOrSerial, setEmailOrSerial] = useState('');
@@ -146,7 +151,15 @@ export const PublicAuthGuardView: React.FC<PublicAuthGuardViewProps> = ({
     } catch {
       // ignore URL parsing error
     }
-  }, []);
+
+    if (!tenantCompany?.name) {
+      getMyCompanyApi()
+        .then((res) => {
+          if (res?.company?.name) setFetchedCompanyName(res.company.name);
+        })
+        .catch(() => {});
+    }
+  }, [tenantCompany?.name]);
 
   // Google Sign-In Simulation
   const handleGoogleSignIn = async () => {
@@ -642,7 +655,7 @@ export const PublicAuthGuardView: React.FC<PublicAuthGuardViewProps> = ({
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-950/80 border border-slate-800 rounded-full text-[11px] text-slate-300 font-semibold shadow-inner">
             <Building2 className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Al-Bawani Contracting Co. • Workforce Portal</span>
+            <span>{activeCompanyName} • Workforce Portal</span>
           </div>
         </div>
 
@@ -1068,7 +1081,7 @@ export const PublicAuthGuardView: React.FC<PublicAuthGuardViewProps> = ({
                     <span>Official Role Invitation Verified</span>
                   </div>
                   <p className="text-[11px] text-indigo-300/80 leading-relaxed">
-                    You have been invited to join <strong className="text-white">{invitationCompanyName || 'Al-Bawani Contracting Co.'}</strong> as <span className="px-1.5 py-0.5 bg-indigo-500/20 text-indigo-200 rounded font-bold">{verifiedInvitation?.role || requestedRole}</span>. Complete your profile and configure your password to activate your access.
+                    You have been invited to join <strong className="text-white">{invitationCompanyName || activeCompanyName}</strong> as <span className="px-1.5 py-0.5 bg-indigo-500/20 text-indigo-200 rounded font-bold">{verifiedInvitation?.role || requestedRole}</span>. Complete your profile and configure your password to activate your access.
                   </p>
                 </div>
 
@@ -1163,7 +1176,7 @@ export const PublicAuthGuardView: React.FC<PublicAuthGuardViewProps> = ({
                     Staff & Worker Account Registration
                   </span>
                   <p className="text-[11px] text-slate-300 leading-relaxed">
-                    Submit your details to join Al-Bawani Contracting workforce. Your profile will be activated immediately upon Super Admin review.
+                    Submit your details to join {activeCompanyName} workforce. Your profile will be activated immediately upon Super Admin review.
                   </p>
                 </div>
 

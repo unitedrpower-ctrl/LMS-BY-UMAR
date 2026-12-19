@@ -1,5 +1,5 @@
 import React from 'react';
-import { User, Site, Attendance, Payroll, Complaint, Notice } from '../../types';
+import { User, Site, Attendance, Payroll, Complaint, Notice, Company } from '../../types';
 import { getIqamaExpiryStatus } from '../../utils/iqamaUtils';
 import { useI18n } from '../../lib/i18n';
 import { UserAvatar } from '../UserAvatar';
@@ -38,6 +38,7 @@ interface DashboardViewProps {
   onSaveAttendance?: (records: Attendance[]) => Promise<void> | void;
   canManageAttendance?: boolean;
   canViewPayroll?: boolean;
+  tenantCompany?: Company | null;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -52,7 +53,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onRefreshAttendance,
   onSaveAttendance,
   canManageAttendance = true,
-  canViewPayroll = true
+  canViewPayroll = true,
+  tenantCompany
 }) => {
   const { t } = useI18n();
   const todayStr = new Date().toISOString().split('T')[0];
@@ -745,6 +747,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <WorkerQRCodeModal
           worker={currentUser}
           site={mySite}
+          companyName={tenantCompany?.name}
           onClose={() => setMyWorkerQRModalOpen(false)}
         />
       )}

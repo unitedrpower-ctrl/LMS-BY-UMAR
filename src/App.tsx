@@ -7,7 +7,9 @@ import {
   STORAGE_KEYS, 
   resetAllData,
   DEFAULT_ROLE_PERMISSIONS_MATRIX,
+  DEFAULT_PRODUCTION_COMPANY,
   clearLocalEntityCache,
+  clearStaleCompanyBrandingStorage,
   IS_CLIENT_PRODUCTION_MODE
 } from './lib/storage';
 import { HeaderBar } from './components/HeaderBar';
@@ -86,27 +88,9 @@ export default function App() {
   }, [users]);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
   
-  // Single Dedicated Company State
+  // Single Dedicated Company State (Loaded from local cache or persisted backend API)
   const [tenantCompany, setTenantCompany] = useState<Company | null>(() => {
-    return {
-      id: 'comp-001',
-      name: 'Al-Bawani Contracting Co.',
-      companyCode: 'BAW-001',
-      company_code: 'BAW-001',
-      crNumber: '1010892741',
-      address: 'King Fahd Road, Olaya District, Riyadh, Saudi Arabia',
-      logoUrl: '/lms_by_umar_icon.jpg',
-      adminName: 'Umar Chaudhary',
-      adminEmail: 'unitedrpower@gmail.com',
-      planType: 'CUSTOM_ENTERPRISE',
-      subscriptionStartDate: '2024-01-01',
-      subscriptionEndDate: '2099-12-31',
-      maxLaborersAllowed: 99999,
-      status: 'Active',
-      pricePaidSar: 0,
-      contactPhone: '+966 50 111 2222',
-      createdAt: '2024-01-01 00:00'
-    };
+    return initial.company || { ...DEFAULT_PRODUCTION_COMPANY };
   });
 
   const [isMobileFrame, setIsMobileFrame] = useState<boolean>(false);
@@ -193,10 +177,11 @@ export default function App() {
           setPermissionsMatrix(permissionsRes.permissions);
         }
 
-        // Fetch dedicated single company settings
+        // Fetch dedicated single company settings & clear stale sample branding storage
         try {
           const myCompRes = await getMyCompanyApi(uContext);
           if (myCompRes && myCompRes.company) {
+            clearStaleCompanyBrandingStorage();
             setTenantCompany(myCompRes.company);
           }
         } catch {
@@ -241,6 +226,9 @@ export default function App() {
             }
           } else if (data.type === 'PERMISSIONS_UPDATE' && data.permissions) {
             setPermissionsMatrix(data.permissions);
+          } else if (data.type === 'COMPANY_UPDATE' && data.company) {
+            clearStaleCompanyBrandingStorage();
+            setTenantCompany(data.company);
           } else if (data.type === 'DATA_PURGED') {
             clearLocalEntityCache();
             setSites([]);
@@ -249,6 +237,9 @@ export default function App() {
             setComplaints([]);
             setNotices([]);
             setDocuments([]);
+            if (data.company) {
+              setTenantCompany(data.company);
+            }
             const u = usersRef.current.find(usr => usr.id === currentUserId) || undefined;
             getUsersApi(u).then((freshUsers) => {
               if (Array.isArray(freshUsers) && freshUsers.length > 0) {
@@ -268,14 +259,16 @@ export default function App() {
     const pollInterval = setInterval(async () => {
       try {
         const u = usersRef.current.find(usr => usr.id === currentUserId) || undefined;
-        const [freshAtt, freshPay, freshPerms] = await Promise.all([
+        const [freshAtt, freshPay, freshPerms, freshComp] = await Promise.all([
           getAttendanceApi(u).catch(() => null),
           getPayrollApi(u).catch(() => null),
-          getPermissionsMatrixApi(u).catch(() => null)
+          getPermissionsMatrixApi(u).catch(() => null),
+          getMyCompanyApi(u).catch(() => null)
         ]);
         if (Array.isArray(freshAtt)) setAttendance(freshAtt);
         if (Array.isArray(freshPay)) setPayrolls(freshPay);
         if (freshPerms && freshPerms.permissions) setPermissionsMatrix(freshPerms.permissions);
+        if (freshComp && freshComp.company) setTenantCompany(freshComp.company);
       } catch {
         // silent polling ignore
       }
@@ -309,6 +302,7 @@ export default function App() {
   useEffect(() => saveToStorage(STORAGE_KEYS.COMPLAINTS, complaints), [complaints]);
   useEffect(() => saveToStorage(STORAGE_KEYS.NOTICES, notices), [notices]);
   useEffect(() => saveToStorage(STORAGE_KEYS.DOCUMENTS, documents), [documents]);
+  useEffect(() => saveToStorage(STORAGE_KEYS.COMPANY, tenantCompany), [tenantCompany]);
   useEffect(() => saveToStorage(STORAGE_KEYS.PERMISSIONS_MATRIX, permissionsMatrix), [permissionsMatrix]);
   useEffect(() => saveToStorage(STORAGE_KEYS.SETTINGS, settings), [settings]);
   useEffect(() => saveToStorage(STORAGE_KEYS.CURRENT_USER_ID, currentUserId), [currentUserId]);
@@ -463,6 +457,7 @@ export default function App() {
       setPermissionsMatrix(permissionsRes.permissions);
     }
 
+    clearStaleCompanyBrandingStorage();
     try {
       const myCompRes = await getMyCompanyApi(uContext);
       if (myCompRes && myCompRes.company) {
@@ -471,6 +466,13 @@ export default function App() {
     } catch {
       // ignore
     }
+  };
+
+  const handleUpdateTenantCompany = (updatedCompany: Company) => {
+    clearStaleCompanyBrandingStorage();
+    setTenantCompany(updatedCompany);
+    saveToStorage(STORAGE_KEYS.COMPANY, updatedCompany);
+    handleRefreshData().catch(() => {});
   };
 
   const handleSavePermissionsMatrix = async (nextMatrix: RolePermissionMatrix): Promise<RolePermissionMatrix> => {
@@ -746,6 +748,7 @@ export default function App() {
           onLogin={handleLogin}
           onSignUp={handleSignUp}
           onRefreshUsers={handleRefreshUsers}
+          tenantCompany={tenantCompany}
           lang={currentLang}
           onLanguageChange={setCurrentLang}
         />
@@ -770,6 +773,7 @@ export default function App() {
             onSaveAttendance={handleSaveAttendanceRecords}
             canManageAttendance={hasPrivilege('can_manage_attendance')}
             canViewPayroll={hasPrivilege('can_view_payroll') || currentUser.role === 'Labor'}
+            tenantCompany={tenantCompany}
           />
         );
       case 'sites':
@@ -783,6 +787,7 @@ export default function App() {
             currentUserRole={currentUser.role}
             canCreateSites={hasPrivilege('can_create_sites')}
             canDeleteSites={hasPrivilege('can_delete_sites')}
+            tenantCompany={tenantCompany}
           />
         );
       case 'accessMatrix':
@@ -807,6 +812,7 @@ export default function App() {
             payrolls={payrolls}
             onRefreshAttendance={handleRefreshAttendance}
             canManageAttendance={hasPrivilege('can_manage_attendance')}
+            tenantCompany={tenantCompany}
           />
         );
       case 'payroll':
@@ -864,6 +870,7 @@ export default function App() {
             onUpdatePassword={handleUpdatePassword}
             currentUserRole={currentUser.role}
             canAddStaffWorkers={hasPrivilege('can_add_staff_workers')}
+            tenantCompany={tenantCompany}
           />
         );
       case 'login_requests':
@@ -884,7 +891,7 @@ export default function App() {
             onSaveUser={handleSaveUser}
             currentUser={currentUser}
             tenantCompany={tenantCompany}
-            onUpdateTenantCompany={setTenantCompany}
+            onUpdateTenantCompany={handleUpdateTenantCompany}
           />
         );
       case 'security':

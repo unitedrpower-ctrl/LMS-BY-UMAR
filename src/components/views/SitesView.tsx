@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Site, User, Attendance } from '../../types';
+import { Site, User, Attendance, Company } from '../../types';
 import { useI18n } from '../../lib/i18n';
 import { UserAvatar } from '../UserAvatar';
 import { 
@@ -31,6 +31,7 @@ interface SitesViewProps {
   currentUserRole: string;
   canCreateSites?: boolean;
   canDeleteSites?: boolean;
+  tenantCompany?: Company | null;
 }
 
 export const SitesView: React.FC<SitesViewProps> = ({
@@ -41,7 +42,8 @@ export const SitesView: React.FC<SitesViewProps> = ({
   onDeleteSite,
   currentUserRole,
   canCreateSites,
-  canDeleteSites
+  canDeleteSites,
+  tenantCompany
 }) => {
   const allowCreateSites = canCreateSites !== undefined
     ? canCreateSites
@@ -227,8 +229,8 @@ export const SitesView: React.FC<SitesViewProps> = ({
         <body>
           <div class="header">
             <div>
-              <div class="company-title">LMS Labor Management System</div>
-              <div class="doc-subtitle">Client Monthly Workday & Man-Hour Invoice Timesheet</div>
+              <div class="company-title">${tenantCompany?.name || 'Company Workspace'}</div>
+              <div class="doc-subtitle">Client Monthly Workday & Man-Hour Invoice Timesheet${tenantCompany?.crNumber ? ` • CR: ${tenantCompany.crNumber}` : ''}</div>
             </div>
             <div>
               <span class="badge">MONTH: ${selectedMonth}</span>

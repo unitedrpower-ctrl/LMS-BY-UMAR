@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Attendance, Site, User, AttendanceStatus, Payroll } from '../../types';
+import { Attendance, Site, User, AttendanceStatus, Payroll, Company } from '../../types';
 import { useI18n } from '../../lib/i18n';
 import { UserAvatar } from '../UserAvatar';
 import { 
@@ -39,6 +39,7 @@ interface AttendanceViewProps {
   payrolls?: Payroll[];
   onRefreshAttendance?: () => Promise<void>;
   canManageAttendance?: boolean;
+  tenantCompany?: Company | null;
 }
 
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
@@ -49,7 +50,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onSaveAttendance,
   payrolls = [],
   onRefreshAttendance,
-  canManageAttendance = true
+  canManageAttendance = true,
+  tenantCompany
 }) => {
   const { t } = useI18n();
   const allowManageAttendance = currentUser.role === 'Owner' || (currentUser.role !== 'Labor' && canManageAttendance);
@@ -383,8 +385,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <body>
           <div class="header">
             <div>
-              <div class="company-title">LMS Labor Management System</div>
-              <div style="font-size: 13px; color: #475569;">Daily Labor Attendance & Shift Verification Sheet</div>
+              <div class="company-title">${tenantCompany?.name || 'Company Workspace'}</div>
+              <div style="font-size: 13px; color: #475569;">Daily Labor Attendance & Shift Verification Sheet${tenantCompany?.crNumber ? ` • CR: ${tenantCompany.crNumber}` : ''}</div>
             </div>
             <div>
               <span class="badge">MODE: ${mode === 'all' ? 'FULL SITE ROLL CALL' : 'SELECTED WORKERS FILTER'}</span>
@@ -500,8 +502,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <body>
           <div class="header">
             <div>
-              <div class="company-title">LMS Labor Management System</div>
-              <div style="font-size: 11px; color: #475569;">Full Monthly 1-31 Days Labor Attendance Matrix Sheet</div>
+              <div class="company-title">${tenantCompany?.name || 'Company Workspace'}</div>
+              <div style="font-size: 11px; color: #475569;">Full Monthly 1-31 Days Labor Attendance Matrix Sheet${tenantCompany?.crNumber ? ` • CR: ${tenantCompany.crNumber}` : ''}</div>
             </div>
             <div>
               <span class="badge">MONTH: ${selectedMonth} (A4 LANDSCAPE)</span>

@@ -2,12 +2,12 @@
   "companies": [
     {
       "id": "comp-001",
-      "name": "Al-Bawani Contracting Co.",
-      "companyCode": "BAW-001",
-      "company_code": "BAW-001",
-      "crNumber": "1010892741",
-      "address": "King Fahd Road, Olaya District, Riyadh, Saudi Arabia",
-      "logoUrl": "/lms_by_umar_icon.jpg",
+      "name": "Company Workspace",
+      "companyCode": "COMP-001",
+      "company_code": "COMP-001",
+      "crNumber": "",
+      "address": "",
+      "logoUrl": "",
       "adminName": "Umar Chaudhary",
       "adminEmail": "unitedrpower@gmail.com",
       "planType": "CUSTOM_ENTERPRISE",
@@ -16,8 +16,9 @@
       "maxLaborersAllowed": 99999,
       "status": "Active",
       "pricePaidSar": 0,
-      "contactPhone": "+966 50 111 2222",
-      "createdAt": "2024-01-01 00:00"
+      "contactPhone": "",
+      "createdAt": "2024-01-01 00:00",
+      "updatedAt": "2026-12-19T09:52:30.594Z"
     }
   ],
   "users": [
@@ -25,7 +26,7 @@
       "id": "usr-owner-umar-259",
       "companyId": "comp-owner",
       "name": "Umar Chaudhary (Master Owner)",
-      "email": "unitedrpower@gmail.com",
+      "email": "umarchoudhary259@gmail.com",
       "role": "Owner",
       "dailyRate": 350,
       "phone": "+966 50 259 0000",
@@ -35,7 +36,7 @@
       "iqamaId": "1000000259",
       "passportNumber": "OWNER-259",
       "loginSerial": "OWNER-259",
-      "loginPassword": "$pbkdf2$1000$e7cf1bfc8d522cdd508c19d68f40b36e$5c150e9fb02b516981d28021f77de419584c8acaa1e4781becca84466f662892",
+      "loginPassword": "$pbkdf2$1000$885ba3702ecce809467bee0929e97e60$2e9ecce34a3625a65a56bf084a6be8587da23ed45271104a8c1c09446e306340",
       "status": "Active",
       "isGoogleUser": true,
       "profileCompleted": true,
@@ -96,5 +97,5 @@
   },
   "rolePermissionsUpdatedAt": "2026-12-19T09:35:33.434Z",
   "appMode": "production",
-  "lastSavedAt": "2026-12-19T09:35:33.446Z"
+  "lastSavedAt": "2026-12-19T09:52:30.594Z"
 }

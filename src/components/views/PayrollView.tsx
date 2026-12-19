@@ -297,8 +297,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
         <body>
           <div class="header">
             <div>
-              <div class="company-title">LMS Labor Management System</div>
-              <div style="font-size: 13px; color: #475569;">Official Monthly Labor Payroll & Salary Disbursement Sheet</div>
+              <div class="company-title">${tenantCompany?.name || 'Company Workspace'}</div>
+              <div style="font-size: 13px; color: #475569;">Official Monthly Labor Payroll & Salary Disbursement Sheet${tenantCompany?.crNumber ? ` • CR: ${tenantCompany.crNumber}` : ''}${tenantCompany?.address ? ` • ${tenantCompany.address}` : ''}</div>
             </div>
             <div>
               <span class="badge">CURRENCY: SAR (Saudi Riyal)</span>
@@ -783,11 +783,11 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                 )}
                 <div>
                   <h3 className="font-extrabold text-slate-900 text-base tracking-tight uppercase">
-                    {tenantCompany?.name || 'SITELABOR WORKFORCE'}
+                    {tenantCompany?.name || 'Company Workspace'}
                   </h3>
                   <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono">
-                    <span>CR: <strong>{tenantCompany?.crNumber || '1010892741'}</strong></span>
-                    {tenantCompany?.address && <span>• {tenantCompany.address}</span>}
+                    {tenantCompany?.crNumber && <span>CR: <strong>{tenantCompany.crNumber}</strong></span>}
+                    {tenantCompany?.address && <span>{tenantCompany.crNumber ? '• ' : ''}{tenantCompany.address}</span>}
                   </div>
                 </div>
               </div>
@@ -1001,11 +1001,11 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                           )}
                           <div>
                             <h4 className="font-black text-xs sm:text-sm uppercase tracking-tight text-slate-900 leading-tight">
-                              {tenantCompany?.name || 'SITELABOR WORKFORCE OFFICIAL PAYSLIP'}
+                              {tenantCompany?.name || 'Company Workspace'}
                             </h4>
                             <div className="flex items-center gap-2 text-[9px] text-slate-500 font-mono">
-                              <span>CR: <strong>{tenantCompany?.crNumber || '1010892741'}</strong></span>
-                              {tenantCompany?.address && <span className="hidden sm:inline">• {tenantCompany.address}</span>}
+                              {tenantCompany?.crNumber && <span>CR: <strong>{tenantCompany.crNumber}</strong></span>}
+                              {tenantCompany?.address && <span className="hidden sm:inline">{tenantCompany.crNumber ? '• ' : ''}{tenantCompany.address}</span>}
                             </div>
                           </div>
                         </div>

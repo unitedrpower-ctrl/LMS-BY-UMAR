@@ -135,7 +135,7 @@ async function copyTextSafely(text: string): Promise<boolean> {
 const WorkerQRCodeModalContent: React.FC<WorkerQRCodeModalProps> = ({
   worker,
   site,
-  companyName = 'AL-BAWANI CONTRACTING CO.',
+  companyName = '',
   onClose
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -155,7 +155,7 @@ const WorkerQRCodeModalContent: React.FC<WorkerQRCodeModalProps> = ({
   const safeSiteId = String(worker?.siteId || site?.id || '');
   const safeSiteName = String(site?.name || 'Corporate HQ');
   const safeSiteLocation = String(site?.location || 'Head Office');
-  const safeCompanyName = String(companyName || 'LMS ENTERPRISE');
+  const safeCompanyName = String(companyName || '').trim() || 'Company Workspace';
 
   // Structured QR payload containing worker identity and attendance authentication info
   const qrPayload = React.useMemo(() => JSON.stringify({

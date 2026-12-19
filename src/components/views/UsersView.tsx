@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User, UserRole, Site, RoleInvitation } from '../../types';
+import { User, UserRole, Site, RoleInvitation, Company } from '../../types';
 import { getIqamaExpiryStatus } from '../../utils/iqamaUtils';
 import { UserAvatar } from '../UserAvatar';
 import { 
@@ -47,6 +47,7 @@ interface UsersViewProps {
   onUpdatePassword?: (userId: string, newPassword: string) => void;
   currentUserRole: string;
   canAddStaffWorkers?: boolean;
+  tenantCompany?: Company | null;
 }
 
 export const UsersView: React.FC<UsersViewProps> = ({
@@ -56,7 +57,8 @@ export const UsersView: React.FC<UsersViewProps> = ({
   onDeleteUser,
   onUpdatePassword,
   currentUserRole,
-  canAddStaffWorkers
+  canAddStaffWorkers,
+  tenantCompany
 }) => {
   const allowAddStaffWorkers = canAddStaffWorkers !== undefined
     ? canAddStaffWorkers
@@ -847,7 +849,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   <label className="block font-bold text-slate-700 mb-1">Sponsor Name / Kafeel *</label>
                   <input
                     type="text"
-                    placeholder="e.g. Al-Bawardi Manpower Agency"
+                    placeholder="e.g. Direct Company Sponsor"
                     value={editingUser.sponsorName || ''}
                     onChange={(e) => setEditingUser({ ...editingUser, sponsorName: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl"
@@ -1355,6 +1357,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
         <WorkerQRCodeModal
           worker={workerForQR}
           site={sites.find((s) => s.id === workerForQR.siteId)}
+          companyName={tenantCompany?.name}
           onClose={() => setWorkerForQR(null)}
         />
       )}

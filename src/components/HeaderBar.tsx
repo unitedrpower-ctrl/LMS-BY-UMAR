@@ -173,7 +173,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   <Building2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                 )}
                 <span className="truncate max-w-[130px] sm:max-w-[200px] md:max-w-[280px]">
-                  <span className="text-white font-black">{tenantCompany?.name || 'Al-Bawani Contracting Co.'}</span>
+                  <span className="text-white font-black">{tenantCompany?.name || 'Company Workspace'}</span>
                 </span>
               </div>
             </div>

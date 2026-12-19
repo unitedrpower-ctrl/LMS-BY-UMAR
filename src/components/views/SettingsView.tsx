@@ -132,18 +132,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const [companySaveError, setCompanySaveError] = useState<string | null>(null);
+
   const handleSaveCompanySettings = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     try {
       setIsSavingCompany(true);
+      setCompanySaveError(null);
       const res = await updateTenantCompanySettingsApi(companyForm, currentUser);
       if (res && res.company && onUpdateTenantCompany) {
         onUpdateTenantCompany(res.company);
       }
-      setSavedSuccessMessage('Company Settings, CR & Branding updated successfully!');
+      setSavedSuccessMessage('Company Settings, CR & Branding updated and synced across all views!');
       setTimeout(() => setSavedSuccessMessage(null), 3500);
     } catch (err: any) {
-      alert(err.message || 'Failed to save company settings');
+      setCompanySaveError(err.message || 'Failed to save company settings');
     } finally {
       setIsSavingCompany(false);
     }
@@ -348,7 +351,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     required
                     value={companyForm.name}
                     onChange={(e) => setCompanyForm({ ...companyForm, name: e.target.value })}
-                    placeholder="e.g. Al-Bawardi Contracting & Construction"
+                    placeholder="Enter your registered company legal name"
                     className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl font-medium text-slate-900 focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -362,7 +365,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       required
                       value={companyForm.crNumber}
                       onChange={(e) => setCompanyForm({ ...companyForm, crNumber: e.target.value })}
-                      placeholder="e.g. 1010892741"
+                      placeholder="Enter CR number"
                       className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl font-mono font-bold text-indigo-700 focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
@@ -378,7 +381,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={companyForm.address}
                       onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })}
-                      placeholder="e.g. King Fahd Road, Al-Olaya, Riyadh, Saudi Arabia"
+                      placeholder="Enter company HQ street, city, country"
                       className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl font-medium text-slate-800 focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
@@ -392,12 +395,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={companyForm.contactPhone}
                       onChange={(e) => setCompanyForm({ ...companyForm, contactPhone: e.target.value })}
-                      placeholder="e.g. +966 11 482 9900"
+                      placeholder="Enter official contact phone"
                       className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl font-medium text-slate-800 focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
                 </div>
               </div>
+              {companySaveError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs font-bold">
+                  {companySaveError}
+                </div>
+              )}
 
               {/* Dynamic Logo Upload Section */}
               <div className="pt-2">
