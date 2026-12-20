@@ -1082,8 +1082,81 @@ export async function getKafeelRenewalLogsApi(currentUser?: User): Promise<Kafee
   return fetchApi<KafeelRenewalLog[]>('/api/kafeel/renewal-logs', {}, currentUser);
 }
 
+// 22. AI Iqama OCR Auto-Fill Extraction
+export type IqamaConfidenceLevel = 'high' | 'medium' | 'low' | 'missing';
 
+export interface IqamaExtractionResult {
+  success: boolean;
+  isIqamaDocument: boolean;
+  extracted: {
+    fullName: string | null;
+    iqamaNumber: string | null;
+    issueDate: string | null;
+    expiryDate: string | null;
+    issueDateRaw: string | null;
+    expiryDateRaw: string | null;
+    issueDateCalendar: 'gregorian' | 'hijri' | 'unknown' | null;
+    expiryDateCalendar: 'gregorian' | 'hijri' | 'unknown' | null;
+    occupation: string | null;
+    sponsorCompanyName: string | null;
+    sponsorConfidence: IqamaConfidenceLevel;
+  };
+  confidence: {
+    overall: 'high' | 'medium' | 'low';
+    fullName: IqamaConfidenceLevel;
+    iqamaNumber: IqamaConfidenceLevel;
+    issueDate: IqamaConfidenceLevel;
+    expiryDate: IqamaConfidenceLevel;
+    occupation: IqamaConfidenceLevel;
+    sponsorCompanyName: IqamaConfidenceLevel;
+  };
+  warnings: string[];
+  error?: string;
+}
 
+export async function extractIqamaApi(file: File, currentUser?: User): Promise<IqamaExtractionResult> {
+  const formData = new FormData();
+  formData.append('image', file);
 
+  const headers: Record<string, string> = {};
+  const masterToken = localStorage.getItem('lms_master_token') || localStorage.getItem('lms_auth_token');
+  if (masterToken) {
+    headers['Authorization'] = `Bearer ${masterToken}`;
+    headers['x-auth-token'] = masterToken;
+  }
+  if (localStorage.getItem('lms_master_authenticated') === 'true') {
+    headers['x-master-authenticated'] = 'true';
+  }
+  const impersonatingCompId = localStorage.getItem('lms_impersonating_company_id');
+  if (impersonatingCompId) {
+    headers['x-impersonating-company-id'] = impersonatingCompId;
+  }
+  if (currentUser) {
+    headers['x-user-id'] = currentUser.id;
+    headers['x-user-role'] = currentUser.role;
+    if (currentUser.companyId) headers['x-company-id'] = currentUser.companyId;
+  } else {
+    const savedUserId = localStorage.getItem('lms_current_user_id');
+    const savedUserRole = localStorage.getItem('lms_user_role');
+    if (savedUserId) headers['x-user-id'] = savedUserId;
+    if (savedUserRole) headers['x-user-role'] = savedUserRole;
+    if (impersonatingCompId) headers['x-company-id'] = impersonatingCompId;
+  }
 
+  const response = await fetch('/api/workers/extract-iqama', {
+    method: 'POST',
+    headers,
+    body: formData
+  });
 
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.success) {
+    throw new Error(
+      payload?.error ||
+      payload?.message ||
+      `Could not extract Iqama details (HTTP ${response.status}).`
+    );
+  }
+
+  return payload as IqamaExtractionResult;
+}

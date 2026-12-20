@@ -28,7 +28,10 @@ import {
   Sparkles,
   CheckCircle2,
   QrCode,
-  FileDown
+  FileDown,
+  Loader2,
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
 import { WorkerQRCodeModal } from '../WorkerQRCodeModal';
 import { generateBulkDigitalPassesDocx, triggerBlobDownload } from '../../utils/digitalPassExport';
@@ -38,7 +41,9 @@ import {
   createInvitationApi, 
   revokeInvitationApi,
   uploadWorkerPhotoApi,
-  uploadDocumentVaultApi
+  uploadDocumentVaultApi,
+  extractIqamaApi,
+  IqamaExtractionResult
 } from '../../lib/api';
 
 interface UsersViewProps {
@@ -97,6 +102,25 @@ export const UsersView: React.FC<UsersViewProps> = ({
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isUploadingIqama, setIsUploadingIqama] = useState(false);
   const [isUploadingPassport, setIsUploadingPassport] = useState(false);
+  // AI Iqama Auto-Fill (OCR + Manual Override) state
+  const [iqamaSourceFile, setIqamaSourceFile] = useState<File | null>(null);
+  const [autoExtractOnUpload, setAutoExtractOnUpload] = useState(true);
+  const [isExtractingIqama, setIsExtractingIqama] = useState(false);
+  const [iqamaOcrResult, setIqamaOcrResult] = useState<IqamaExtractionResult | null>(null);
+  const [iqamaOcrError, setIqamaOcrError] = useState<string | null>(null);
+  const [iqamaOcrSummary, setIqamaOcrSummary] = useState<{ filled: string[]; skipped: string[] } | null>(null);
+  const [iqamaValidationError, setIqamaValidationError] = useState<string | null>(null);
+  const [sponsorMatchState, setSponsorMatchState] = useState<{
+    status: 'matched' | 'unmatched';
+    rawName: string;
+    matchedName?: string;
+    matchedEmail?: string;
+    confidence?: string;
+  } | null>(null);
+  const manuallyEditedFieldsRef = React.useRef<Set<string>>(new Set());
+  const iqamaScanInputRef = React.useRef<HTMLInputElement | null>(null);
+  const editingUserRef = React.useRef<Partial<User>>(editingUser);
+  editingUserRef.current = editingUser;
   const [createdInvitationModal, setCreatedInvitationModal] = useState<{
     invitation: RoleInvitation;
     emailBody: string;
@@ -260,7 +284,240 @@ export const UsersView: React.FC<UsersViewProps> = ({
     });
   };
 
+  const normalizeIqamaDigits = (raw: string): string => {
+    return raw
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .replace(/\D/g, '');
+  };
+
+  const normalizeCompanyName = (raw: string): string => {
+    return raw
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .replace(/[\u064B-\u065F\u0670]/g, '')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  const stripCompanyLegalSuffixes = (normalized: string): string => {
+    const suffixTokens = new Set([
+      'co', 'company', 'est', 'establishment', 'llc', 'ltd', 'limited', 'inc', 'corp', 'corporation', 'wll',
+      'شركه', 'مؤسسه', 'المحدوده', 'ذمم', 'التضامنيه', 'المساهمه'
+    ]);
+    return normalized
+      .split(' ')
+      .filter((tok) => tok && !suffixTokens.has(tok))
+      .join(' ')
+      .trim();
+  };
+
+  const findMatchingSponsorCompany = (
+    rawSponsor: string
+  ): { name: string; email: string; source: 'company' | 'existing' } | null => {
+    const normInput = normalizeCompanyName(rawSponsor);
+    if (!normInput) return null;
+    const coreInput = stripCompanyLegalSuffixes(normInput);
+
+    const candidates: Array<{ name: string; email: string; source: 'company' | 'existing' }> = [];
+    if (tenantCompany?.name?.trim()) {
+      candidates.push({
+        name: tenantCompany.name.trim(),
+        email: (tenantCompany.contactEmail || tenantCompany.adminEmail || '').trim(),
+        source: 'company'
+      });
+    }
+
+    const existingMap = new Map<string, { name: string; email: string; source: 'existing' }>();
+    users.forEach((w) => {
+      if (!w.sponsorName?.trim()) return;
+      const key = normalizeCompanyName(w.sponsorName);
+      if (!key) return;
+      const prev = existingMap.get(key);
+      const email = (w.sponsorEmail || '').trim();
+      if (!prev || (!prev.email && email)) {
+        existingMap.set(key, { name: w.sponsorName.trim(), email, source: 'existing' });
+      }
+    });
+    candidates.push(...Array.from(existingMap.values()));
+
+    // Pass 1: exact normalized match
+    const exact = candidates.find((c) => normalizeCompanyName(c.name) === normInput);
+    if (exact) return exact;
+
+    // Pass 2: core name match (legal suffixes stripped, min 3 chars)
+    if (coreInput.length >= 3) {
+      const coreMatch = candidates.find((c) => {
+        const coreCand = stripCompanyLegalSuffixes(normalizeCompanyName(c.name));
+        return coreCand.length >= 3 && coreCand === coreInput;
+      });
+      if (coreMatch) return coreMatch;
+    }
+
+    return null;
+  };
+
+  const resetIqamaOcrState = () => {
+    setIqamaSourceFile(null);
+    setIsExtractingIqama(false);
+    setIqamaOcrResult(null);
+    setIqamaOcrError(null);
+    setIqamaOcrSummary(null);
+    setIqamaValidationError(null);
+    setSponsorMatchState(null);
+    manuallyEditedFieldsRef.current = new Set();
+  };
+
+  const markFieldManuallyEdited = (
+    field: 'name' | 'iqamaId' | 'iqamaExpiry' | 'iqamaIssueDate' | 'designation' | 'sponsorName' | 'sponsorEmail'
+  ) => {
+    manuallyEditedFieldsRef.current.add(field);
+  };
+
+  const applyIqamaExtraction = (result: IqamaExtractionResult, forceOverwrite: boolean) => {
+    const current = editingUserRef.current;
+    const filled: string[] = [];
+    const skipped: string[] = [];
+    const patch: Partial<User> = {};
+
+    const shouldFill = (
+      field: 'name' | 'iqamaId' | 'iqamaExpiry' | 'iqamaIssueDate' | 'designation' | 'sponsorName' | 'sponsorEmail',
+      currentVal: string | undefined
+    ) => {
+      if (forceOverwrite) return true;
+      const hasValue = Boolean(currentVal && currentVal.trim().length > 0);
+      if (manuallyEditedFieldsRef.current.has(field) || hasValue) {
+        return false;
+      }
+      return true;
+    };
+
+    if (result.extracted.fullName) {
+      if (shouldFill('name', current.name)) {
+        patch.name = result.extracted.fullName;
+        manuallyEditedFieldsRef.current.delete('name');
+        filled.push('Full Name');
+      } else {
+        skipped.push('Full Name');
+      }
+    }
+
+    if (result.extracted.iqamaNumber) {
+      if (shouldFill('iqamaId', current.iqamaId)) {
+        patch.iqamaId = result.extracted.iqamaNumber;
+        manuallyEditedFieldsRef.current.delete('iqamaId');
+        setIqamaValidationError(null);
+        filled.push('Iqama Number');
+      } else {
+        skipped.push('Iqama Number');
+      }
+    }
+
+    if (result.extracted.issueDate) {
+      if (shouldFill('iqamaIssueDate', current.iqamaIssueDate)) {
+        patch.iqamaIssueDate = result.extracted.issueDate;
+        manuallyEditedFieldsRef.current.delete('iqamaIssueDate');
+        filled.push('Issue Date');
+      } else {
+        skipped.push('Issue Date');
+      }
+    }
+
+    if (result.extracted.expiryDate) {
+      if (shouldFill('iqamaExpiry', current.iqamaExpiry)) {
+        patch.iqamaExpiry = result.extracted.expiryDate;
+        manuallyEditedFieldsRef.current.delete('iqamaExpiry');
+        filled.push('Expiry Date');
+      } else {
+        skipped.push('Expiry Date');
+      }
+    }
+
+    if (result.extracted.occupation) {
+      if (shouldFill('designation', current.designation)) {
+        patch.designation = result.extracted.occupation;
+        manuallyEditedFieldsRef.current.delete('designation');
+        filled.push('Occupation');
+      } else {
+        skipped.push('Occupation');
+      }
+    }
+
+    if (result.extracted.sponsorCompanyName) {
+      const rawSponsor = result.extracted.sponsorCompanyName;
+      const matched = findMatchingSponsorCompany(rawSponsor);
+      if (shouldFill('sponsorName', current.sponsorName)) {
+        if (matched) {
+          patch.sponsorName = matched.name;
+          manuallyEditedFieldsRef.current.delete('sponsorName');
+          filled.push('Sponsor / Company (matched)');
+          if (matched.email && shouldFill('sponsorEmail', current.sponsorEmail)) {
+            patch.sponsorEmail = matched.email;
+            manuallyEditedFieldsRef.current.delete('sponsorEmail');
+            filled.push('Sponsor Email');
+          }
+          setSponsorMatchState({
+            status: 'matched',
+            rawName: rawSponsor,
+            matchedName: matched.name,
+            matchedEmail: matched.email || undefined,
+            confidence: result.extracted.sponsorConfidence
+          });
+        } else {
+          patch.sponsorName = rawSponsor;
+          manuallyEditedFieldsRef.current.delete('sponsorName');
+          filled.push('Sponsor / Company');
+          setSponsorMatchState({
+            status: 'unmatched',
+            rawName: rawSponsor,
+            confidence: result.extracted.sponsorConfidence
+          });
+        }
+      } else {
+        skipped.push('Sponsor / Company');
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      setEditingUser((prev) => ({ ...prev, ...patch }));
+    }
+    setIqamaOcrSummary({ filled, skipped });
+  };
+
+  const runIqamaExtraction = async (file: File, forceOverwrite = false) => {
+    const allowedTypes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf']);
+    if (!allowedTypes.has(file.type)) {
+      setIqamaOcrError('Unsupported file format. Upload a JPG, PNG, WebP image or PDF.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setIqamaOcrError('File is too large for OCR scanning (max 10 MB).');
+      return;
+    }
+
+    setIqamaSourceFile(file);
+    setIqamaOcrError(null);
+    setIsExtractingIqama(true);
+    try {
+      const result = await extractIqamaApi(file);
+      setIqamaOcrResult(result);
+      applyIqamaExtraction(result, forceOverwrite);
+    } catch (err: any) {
+      setIqamaOcrResult(null);
+      setIqamaOcrSummary(null);
+      setIqamaOcrError(err?.message || 'Could not extract Iqama details. You can continue entering fields manually.');
+    } finally {
+      setIsExtractingIqama(false);
+    }
+  };
+
   const handleOpenAddModal = () => {
+    resetIqamaOcrState();
     setEditingUser({
       id: `usr-custom-${Date.now()}`,
       name: '',
@@ -274,6 +531,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
   };
 
   const handleOpenEditModal = (u: User) => {
+    resetIqamaOcrState();
     setEditingUser({ ...u });
     setIsModalOpen(true);
   };
@@ -281,6 +539,18 @@ export const UsersView: React.FC<UsersViewProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser.name || !editingUser.email) return;
+
+    // Normalize and validate Iqama ID when manually provided
+    let normalizedIqamaId = editingUser.iqamaId?.trim() || '';
+    if (normalizedIqamaId) {
+      const digits = normalizeIqamaDigits(normalizedIqamaId);
+      if (!digits || !/^[12]\d{9}$/.test(digits)) {
+        setIqamaValidationError('Iqama number must be 10 digits starting with 1 or 2 (e.g. 2549102938).');
+        return;
+      }
+      normalizedIqamaId = digits;
+    }
+    setIqamaValidationError(null);
 
     const randomId = Math.floor(1000 + Math.random() * 9000);
 
@@ -296,7 +566,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
       designation: editingUser.designation || editingUser.role,
       joinedDate: editingUser.joinedDate || new Date().toISOString().split('T')[0],
       avatar: editingUser.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
-      iqamaId: editingUser.iqamaId || `${Math.floor(2000000000 + Math.random() * 900000000)}`,
+      iqamaId: normalizedIqamaId || `${Math.floor(2000000000 + Math.random() * 900000000)}`,
       iqamaIssueDate: editingUser.iqamaIssueDate,
       iqamaExpiry: editingUser.iqamaExpiry,
       iqamaDocUrl: editingUser.iqamaDocUrl,
@@ -878,7 +1148,10 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   type="text"
                   required
                   value={editingUser.name || ''}
-                  onChange={(e) => setEditingUser({ ...editingUser, name: e.target.value })}
+                  onChange={(e) => {
+                    markFieldManuallyEdited('name');
+                    setEditingUser({ ...editingUser, name: e.target.value });
+                  }}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                 />
               </div>
@@ -894,49 +1167,146 @@ export const UsersView: React.FC<UsersViewProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Iqama ID / National ID</label>
                   <input
                     type="text"
+                    inputMode="numeric"
                     placeholder="e.g. 2549102938"
                     value={editingUser.iqamaId || ''}
-                    onChange={(e) => setEditingUser({ ...editingUser, iqamaId: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    onChange={(e) => {
+                      markFieldManuallyEdited('iqamaId');
+                      setIqamaValidationError(null);
+                      setEditingUser({ ...editingUser, iqamaId: e.target.value });
+                    }}
+                    onBlur={() => {
+                      if (editingUser.iqamaId && editingUser.iqamaId.trim()) {
+                        const digits = normalizeIqamaDigits(editingUser.iqamaId);
+                        if (digits && digits !== editingUser.iqamaId) {
+                          setEditingUser((prev) => ({ ...prev, iqamaId: digits }));
+                        }
+                        if (!/^[12]\d{9}$/.test(digits)) {
+                          setIqamaValidationError('Iqama number must be 10 digits starting with 1 or 2.');
+                        } else {
+                          setIqamaValidationError(null);
+                        }
+                      } else {
+                        setIqamaValidationError(null);
+                      }
+                    }}
+                    className={`w-full px-3 py-2 border rounded-xl font-mono ${
+                      iqamaValidationError ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                    }`}
                   />
-                  {/* Cloudinary Iqama PDF Attachment */}
-                  <div className="mt-1 flex items-center justify-between text-[11px]">
+                  {iqamaValidationError && (
+                    <p className="mt-1 text-[10px] font-bold text-rose-600 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 shrink-0" /> {iqamaValidationError}
+                    </p>
+                  )}
+                  {/* Iqama Upload + Optional AI Auto-Fill Trigger */}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                     <label className="text-indigo-600 font-bold cursor-pointer hover:underline flex items-center gap-1 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
-                      <Upload className="w-3 h-3" /> {isUploadingIqama ? 'Uploading Cloudinary PDF...' : 'Attach Iqama PDF'}
+                      <Upload className="w-3 h-3" /> {isUploadingIqama ? 'Uploading...' : 'Attach Iqama'}
                       <input
                         type="file"
-                        accept="application/pdf,image/*"
+                        accept="application/pdf,image/jpeg,image/png,image/webp"
                         className="hidden"
                         disabled={isUploadingIqama}
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (file) {
+                            setIqamaSourceFile(file);
                             setIsUploadingIqama(true);
                             try {
                               const res = await uploadDocumentVaultApi(file);
                               if (res && res.secure_url) {
-                                setEditingUser(prev => ({ ...prev, iqamaDocUrl: res.secure_url }));
+                                setEditingUser((prev) => ({ ...prev, iqamaDocUrl: res.secure_url }));
                               }
                             } catch (err: any) {
-                              alert(err.message || 'Failed to upload Iqama PDF to Cloudinary');
+                              setIqamaOcrError(err?.message || 'Failed to upload Iqama file.');
                             } finally {
                               setIsUploadingIqama(false);
+                            }
+                            if (autoExtractOnUpload) {
+                              void runIqamaExtraction(file, false);
                             }
                           }
                         }}
                       />
                     </label>
+
+                    <input
+                      ref={iqamaScanInputRef}
+                      type="file"
+                      accept="application/pdf,image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) {
+                          void runIqamaExtraction(file, false);
+                        }
+                      }}
+                    />
+
+                    <button
+                      id="btn-autofill-from-iqama"
+                      type="button"
+                      disabled={isExtractingIqama}
+                      onClick={() => {
+                        if (iqamaSourceFile) {
+                          void runIqamaExtraction(iqamaSourceFile, false);
+                        } else {
+                          iqamaScanInputRef.current?.click();
+                        }
+                      }}
+                      className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-md font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      title="Extract name, Iqama ID, dates, and occupation from an Iqama image or PDF (fills empty/unmodified fields only)"
+                    >
+                      {isExtractingIqama ? (
+                        <><Loader2 className="w-3 h-3 animate-spin" /> Reading Iqama...</>
+                      ) : (
+                        <><Sparkles className="w-3 h-3" /> Auto-Fill from Iqama</>
+                      )}
+                    </button>
+
+                    {(iqamaSourceFile || iqamaOcrResult) && (
+                      <button
+                        id="btn-refill-from-iqama"
+                        type="button"
+                        disabled={isExtractingIqama}
+                        onClick={() => {
+                          if (iqamaOcrResult) {
+                            applyIqamaExtraction(iqamaOcrResult, true);
+                          } else if (iqamaSourceFile) {
+                            void runIqamaExtraction(iqamaSourceFile, true);
+                          }
+                        }}
+                        className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        title="Overwrite fields using the last scanned Iqama photo"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Re-fill from Photo
+                      </button>
+                    )}
+
                     {editingUser.iqamaDocUrl && (
                       <a href={editingUser.iqamaDocUrl} target="_blank" rel="noreferrer" className="text-emerald-600 font-extrabold flex items-center gap-1 hover:underline">
-                        <ExternalLink className="w-3 h-3" /> View Iqama PDF
+                        <ExternalLink className="w-3 h-3" /> View File
                       </a>
                     )}
                   </div>
+
+                  <label className="mt-1 inline-flex items-center gap-1.5 text-[10px] text-slate-500 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoExtractOnUpload}
+                      onChange={(e) => setAutoExtractOnUpload(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600"
+                    />
+                    Auto-read details when attaching Iqama photo/PDF
+                  </label>
                 </div>
 
                 <div>
@@ -944,7 +1314,10 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   <input
                     type="date"
                     value={editingUser.iqamaExpiry || ''}
-                    onChange={(e) => setEditingUser({ ...editingUser, iqamaExpiry: e.target.value })}
+                    onChange={(e) => {
+                      markFieldManuallyEdited('iqamaExpiry');
+                      setEditingUser({ ...editingUser, iqamaExpiry: e.target.value });
+                    }}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl font-bold text-slate-800"
                   />
                   {editingUser.iqamaExpiry && (() => {
@@ -956,8 +1329,76 @@ export const UsersView: React.FC<UsersViewProps> = ({
                       </div>
                     );
                   })()}
+                  {iqamaOcrResult?.extracted.expiryDateCalendar === 'hijri' && iqamaOcrResult.extracted.expiryDateRaw && (
+                    <p className="mt-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                      Hijri printed: {iqamaOcrResult.extracted.expiryDateRaw} — enter Gregorian date
+                    </p>
+                  )}
                 </div>
               </div>
+
+              {/* AI Iqama Extraction Status / Confidence Notice */}
+              {iqamaOcrError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-800 flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold">Iqama Auto-Fill could not run:</span> {iqamaOcrError}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIqamaOcrError(null)}
+                    className="text-rose-500 hover:text-rose-800 font-bold cursor-pointer"
+                    aria-label="Dismiss error"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {iqamaOcrResult && (
+                <div className={`p-2.5 border rounded-xl text-[11px] space-y-1.5 ${
+                  iqamaOcrResult.confidence.overall === 'high' && iqamaOcrResult.warnings.length === 0
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}>
+                  <div className="flex items-center justify-between flex-wrap gap-1.5">
+                    <span className="font-bold flex items-center gap-1.5">
+                      {iqamaOcrResult.confidence.overall === 'high' && iqamaOcrResult.warnings.length === 0 ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                      )}
+                      Iqama scan complete — Please verify before saving
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/80 border border-current/20 text-[10px] font-bold uppercase">
+                      Confidence: {iqamaOcrResult.confidence.overall}
+                    </span>
+                  </div>
+
+                  {iqamaOcrSummary && (
+                    <div className="text-[10px] text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                      <span>
+                        <strong>Filled:</strong> {iqamaOcrSummary.filled.length > 0 ? iqamaOcrSummary.filled.join(', ') : 'None'}
+                      </span>
+                      {iqamaOcrSummary.skipped.length > 0 && (
+                        <span>
+                          <strong>Kept existing/manual:</strong> {iqamaOcrSummary.skipped.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {iqamaOcrResult.warnings.length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-[10px] font-medium">
+                      {iqamaOcrResult.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -965,9 +1406,17 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   <input
                     type="date"
                     value={editingUser.iqamaIssueDate || ''}
-                    onChange={(e) => setEditingUser({ ...editingUser, iqamaIssueDate: e.target.value })}
+                    onChange={(e) => {
+                      markFieldManuallyEdited('iqamaIssueDate');
+                      setEditingUser({ ...editingUser, iqamaIssueDate: e.target.value });
+                    }}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl text-slate-800"
                   />
+                  {iqamaOcrResult?.extracted.issueDateCalendar === 'hijri' && iqamaOcrResult.extracted.issueDateRaw && (
+                    <p className="mt-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                      Hijri printed: {iqamaOcrResult.extracted.issueDateRaw} — enter Gregorian date
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -979,17 +1428,28 @@ export const UsersView: React.FC<UsersViewProps> = ({
                     value={editingUser.sponsorName || ''}
                     onChange={(e) => {
                       const val = e.target.value;
-                      const matchedTenant = tenantCompany && val.trim().toLowerCase() === tenantCompany.name.trim().toLowerCase();
-                      const matchedWorker = users.find(
-                        (w) => w.sponsorName && w.sponsorEmail && w.sponsorName.trim().toLowerCase() === val.trim().toLowerCase()
-                      );
-                      const autoEmail = matchedTenant
-                        ? (tenantCompany.contactEmail || tenantCompany.adminEmail || '')
-                        : (matchedWorker?.sponsorEmail || '');
+                      markFieldManuallyEdited('sponsorName');
+                      const matched = findMatchingSponsorCompany(val);
+                      if (matched) {
+                        setSponsorMatchState({
+                          status: 'matched',
+                          rawName: val,
+                          matchedName: matched.name,
+                          matchedEmail: matched.email || undefined
+                        });
+                      } else if (val.trim()) {
+                        setSponsorMatchState({
+                          status: 'unmatched',
+                          rawName: val
+                        });
+                      } else {
+                        setSponsorMatchState(null);
+                      }
+                      const shouldAutoEmail = Boolean(matched?.email) && !manuallyEditedFieldsRef.current.has('sponsorEmail');
                       setEditingUser((prev) => ({
                         ...prev,
                         sponsorName: val,
-                        sponsorEmail: autoEmail || prev.sponsorEmail || ''
+                        sponsorEmail: shouldAutoEmail ? (matched?.email || '') : (prev.sponsorEmail || '')
                       }));
                     }}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl"
@@ -1002,6 +1462,46 @@ export const UsersView: React.FC<UsersViewProps> = ({
                       <option key={s} value={s} />
                     ))}
                   </datalist>
+                  {sponsorMatchState?.status === 'matched' && (
+                    <div className="mt-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3 shrink-0 text-emerald-600" />
+                      <span>
+                        Matched Company: {sponsorMatchState.matchedName}
+                        {sponsorMatchState.matchedEmail ? ' • Email linked' : ''}
+                      </span>
+                    </div>
+                  )}
+                  {sponsorMatchState?.status === 'unmatched' && (
+                    <div className="mt-1 px-2 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-bold flex items-center justify-between gap-2 flex-wrap">
+                      <span className="flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0 text-amber-600" />
+                        New/Unmatched Sponsor — verify before save
+                      </span>
+                      {tenantCompany?.name && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const email = tenantCompany.contactEmail || tenantCompany.adminEmail || '';
+                            markFieldManuallyEdited('sponsorName');
+                            setSponsorMatchState({
+                              status: 'matched',
+                              rawName: tenantCompany.name,
+                              matchedName: tenantCompany.name,
+                              matchedEmail: email || undefined
+                            });
+                            setEditingUser((prev) => ({
+                              ...prev,
+                              sponsorName: tenantCompany.name,
+                              sponsorEmail: email || prev.sponsorEmail || ''
+                            }));
+                          }}
+                          className="text-[10px] underline text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                        >
+                          Use {tenantCompany.name}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1014,19 +1514,24 @@ export const UsersView: React.FC<UsersViewProps> = ({
                     type="email"
                     placeholder="kafeel-hr@company.com (auto-fills from selected company)"
                     value={editingUser.sponsorEmail || ''}
-                    onChange={(e) => setEditingUser({ ...editingUser, sponsorEmail: e.target.value })}
+                    onChange={(e) => {
+                      markFieldManuallyEdited('sponsorEmail');
+                      setEditingUser({ ...editingUser, sponsorEmail: e.target.value });
+                    }}
                     className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono text-indigo-700"
                   />
                   {(tenantCompany?.contactEmail || tenantCompany?.adminEmail) && (
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const email = tenantCompany.contactEmail || tenantCompany.adminEmail || '';
+                        markFieldManuallyEdited('sponsorEmail');
                         setEditingUser((prev) => ({
                           ...prev,
                           sponsorName: prev.sponsorName || tenantCompany.name,
-                          sponsorEmail: tenantCompany.contactEmail || tenantCompany.adminEmail || ''
-                        }))
-                      }
+                          sponsorEmail: email
+                        }));
+                      }}
                       className="px-2.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
                       title="Use linked company contact email"
                     >
@@ -1035,7 +1540,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   )}
                 </div>
                 <p className="text-[10px] text-slate-500 mt-1">
-                  Auto-populated when a matching company/sponsor is chosen. You can manually override this email for Iqama renewal notices.
+                  Auto-populated when a matching company/sponsor is chosen or extracted. You can manually override this email for Iqama renewal notices.
                 </p>
               </div>
 
@@ -1082,6 +1587,20 @@ export const UsersView: React.FC<UsersViewProps> = ({
                       </a>
                     )}
                   </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Occupation / Designation</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Electrician, Laborer, Mason"
+                    value={editingUser.designation || ''}
+                    onChange={(e) => {
+                      markFieldManuallyEdited('designation');
+                      setEditingUser({ ...editingUser, designation: e.target.value });
+                    }}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
                 </div>
               </div>
 

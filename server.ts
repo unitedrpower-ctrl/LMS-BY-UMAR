@@ -23,6 +23,7 @@ import {
 
 import { v2 as cloudinary } from 'cloudinary';
 import multer from 'multer';
+import { GoogleGenAI } from '@google/genai';
 
 // =========================================================================
 // CLOUDINARY FILE STORAGE & MULTER INTEGRATION
@@ -62,6 +63,82 @@ const uploadDocumentVault = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 }
 });
+
+const ALLOWED_IQAMA_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf'
+]);
+
+const MAX_IQAMA_FILE_BYTES = 10 * 1024 * 1024;
+
+const uploadIqamaOcr = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IQAMA_FILE_BYTES },
+  fileFilter: (_req, file, cb) => {
+    const normalizedMime = file.mimetype === 'image/jpg' ? 'image/jpeg' : file.mimetype;
+    if (!ALLOWED_IQAMA_MIME_TYPES.has(normalizedMime)) {
+      return cb(new Error('Unsupported file type. Upload a JPG, PNG, WebP image or PDF.'));
+    }
+    cb(null, true);
+  }
+});
+
+const normalizeArabicDigits = (value: string): string => {
+  return value
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+};
+
+const normalizeIqamaDigits = (raw: string | null | undefined): string => {
+  if (!raw) return '';
+  return normalizeArabicDigits(String(raw)).replace(/\D/g, '');
+};
+
+const isValidIsoDate = (raw: string | null | undefined): string | null => {
+  if (!raw) return null;
+  const cleaned = normalizeArabicDigits(String(raw)).trim();
+  const match = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1950 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return cleaned;
+};
+
+const verifyFileSignature = (buffer: Buffer, mimeType: string): boolean => {
+  if (!buffer || buffer.length < 4) return false;
+  if (mimeType === 'image/jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    );
+  }
+  if (mimeType === 'application/pdf') {
+    return buffer.toString('ascii', 0, 5) === '%PDF-';
+  }
+  return false;
+};
+
+const getGeminiClient = (): GoogleGenAI | null => {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+  });
+};
 
 // Reusable helper for streaming upload directly to Cloudinary
 export async function uploadToCloudinary(
@@ -2167,6 +2244,17 @@ Platform Administration • LMS by Umar`;
       userData.loginPassword = hashPassword(userData.loginPassword);
     }
 
+    // Normalize Arabic-Indic digits and trim whitespace for Iqama IDs
+    if (typeof userData.iqamaId === 'string' && userData.iqamaId.trim()) {
+      const converted = normalizeArabicDigits(userData.iqamaId).trim();
+      const digitsOnly = converted.replace(/[\s-]/g, '');
+      if (/^\d+$/.test(digitsOnly)) {
+        userData.iqamaId = digitsOnly;
+      } else {
+        userData.iqamaId = converted;
+      }
+    }
+
     const idx = users.findIndex(u => u.id === userData.id);
     if (idx >= 0) {
       // Strict multi-tenant isolation guard for updates
@@ -2180,6 +2268,336 @@ Platform Administration • LMS by Umar`;
 
     saveDatabaseStateToDisk();
     res.status(200).json(userData);
+  });
+
+  // =========================================================================
+  // AI IQAMA OCR AUTO-FILL ENDPOINT (SERVER-SIDE GEMINI VISION)
+  // Supports multipart/form-data (field: image, file, or document) AND JSON base64
+  // Strictly guarded by auth + RBAC (can_add_staff_workers; Labor always blocked)
+  // =========================================================================
+  const parseIqamaUploadMiddleware = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const contentType = req.headers['content-type'] || '';
+    if (!contentType.includes('multipart/form-data')) {
+      return next();
+    }
+    const handler = uploadIqamaOcr.fields([
+      { name: 'image', maxCount: 1 },
+      { name: 'file', maxCount: 1 },
+      { name: 'document', maxCount: 1 }
+    ]);
+    handler(req, res, (err: any) => {
+      if (!err) return next();
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          success: false,
+          error: 'File too large. Maximum allowed size is 10 MB.'
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        error: err.message || 'Invalid file upload. Upload a JPG, PNG, WebP image or PDF.'
+      });
+    });
+  };
+
+  app.post('/api/workers/extract-iqama', parseIqamaUploadMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      // Strict Auth & RBAC enforcement
+      if (!req.currentUser && !isRequestOwner(req)) {
+        return res.status(401).json({
+          success: false,
+          error: 'Unauthorized: Please sign in to use Iqama auto-fill.'
+        });
+      }
+      const callerRole = req.currentUser?.role || req.userRole || 'Labor';
+      if (callerRole === 'Labor' || !hasRolePermission(req, 'can_add_staff_workers')) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Only authorized HR, Admin, or Owner accounts can extract Iqama details.'
+        });
+      }
+
+      const gemini = getGeminiClient();
+      if (!gemini) {
+        return res.status(503).json({
+          success: false,
+          error: 'Iqama AI extraction is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.'
+        });
+      }
+
+      // Extract image/document bytes from multipart upload OR JSON base64 payload
+      let fileBuffer: Buffer | null = null;
+      let mimeType = '';
+
+      const filesMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const uploadedFile =
+        filesMap?.image?.[0] ||
+        filesMap?.file?.[0] ||
+        filesMap?.document?.[0] ||
+        (req.file as Express.Multer.File | undefined);
+
+      if (uploadedFile) {
+        fileBuffer = uploadedFile.buffer;
+        mimeType = uploadedFile.mimetype === 'image/jpg' ? 'image/jpeg' : uploadedFile.mimetype;
+      } else if (req.body && (req.body.imageDataUrl || req.body.imageBase64)) {
+        let base64Str = '';
+        if (typeof req.body.imageDataUrl === 'string' && req.body.imageDataUrl.trim()) {
+          const dataUrlMatch = req.body.imageDataUrl.trim().match(/^data:([^;]+);base64,(.+)$/s);
+          if (!dataUrlMatch) {
+            return res.status(400).json({
+              success: false,
+              error: 'Invalid imageDataUrl format. Expected a base64 data URL.'
+            });
+          }
+          mimeType = dataUrlMatch[1].trim().toLowerCase();
+          base64Str = dataUrlMatch[2].replace(/\s+/g, '');
+        } else if (typeof req.body.imageBase64 === 'string' && req.body.imageBase64.trim()) {
+          base64Str = req.body.imageBase64.trim().replace(/\s+/g, '');
+          mimeType = String(req.body.mimeType || 'image/jpeg').trim().toLowerCase();
+        }
+        if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+        if (!base64Str) {
+          return res.status(400).json({ success: false, error: 'Image data is empty.' });
+        }
+        fileBuffer = Buffer.from(base64Str, 'base64');
+      }
+
+      if (!fileBuffer || fileBuffer.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'No Iqama image or PDF provided. Upload a JPG, PNG, WebP image or PDF.'
+        });
+      }
+
+      if (fileBuffer.length > MAX_IQAMA_FILE_BYTES) {
+        return res.status(413).json({
+          success: false,
+          error: 'File too large. Maximum allowed size is 10 MB.'
+        });
+      }
+
+      if (!ALLOWED_IQAMA_MIME_TYPES.has(mimeType)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Unsupported file type. Upload a JPG, PNG, WebP image or PDF.'
+        });
+      }
+
+      if (!verifyFileSignature(fileBuffer, mimeType)) {
+        return res.status(400).json({
+          success: false,
+          error: 'File contents do not match the declared image or PDF format.'
+        });
+      }
+
+      const contentBlock =
+        mimeType === 'application/pdf'
+          ? { type: 'document' as const, mime_type: mimeType, data: fileBuffer.toString('base64') }
+          : { type: 'image' as const, mime_type: mimeType, data: fileBuffer.toString('base64') };
+
+      const extractionSchema = {
+        type: 'object',
+        properties: {
+          isIqamaDocument: { type: 'boolean', description: 'True if the document appears to be a Saudi Iqama / Resident ID / Muqeem card.' },
+          fullName: { type: ['string', 'null'], description: 'Full English name if present (or transliterated Arabic name if only Arabic appears).' },
+          iqamaNumber: { type: ['string', 'null'], description: '10-digit Iqama / Resident ID number using Western digits 0-9 only.' },
+          issueDateGregorian: { type: ['string', 'null'], description: 'Issue date in YYYY-MM-DD ONLY if explicitly printed in Gregorian calendar.' },
+          issueDateRaw: { type: ['string', 'null'], description: 'Exact printed issue date string as seen on the card (Hijri or Gregorian).' },
+          issueDateCalendar: { type: ['string', 'null'], enum: ['gregorian', 'hijri', 'unknown', null] },
+          expiryDateGregorian: { type: ['string', 'null'], description: 'Expiry date in YYYY-MM-DD ONLY if explicitly printed in Gregorian calendar.' },
+          expiryDateRaw: { type: ['string', 'null'], description: 'Exact printed expiry date string as seen on the card (Hijri or Gregorian).' },
+          expiryDateCalendar: { type: ['string', 'null'], enum: ['gregorian', 'hijri', 'unknown', null] },
+          occupation: { type: ['string', 'null'], description: 'Profession / occupation printed on the card (English preferred).' },
+          sponsorCompanyName: { type: ['string', 'null'], description: 'Sponsor / employer / establishment / company name printed on the Iqama card (Arabic or English). Return exact printed text if only Arabic is shown; prefer English if both appear.' },
+          confidence: {
+            type: 'object',
+            properties: {
+              overall: { type: 'string', enum: ['high', 'medium', 'low'] },
+              fullName: { type: 'string', enum: ['high', 'medium', 'low', 'missing'] },
+              iqamaNumber: { type: 'string', enum: ['high', 'medium', 'low', 'missing'] },
+              issueDate: { type: 'string', enum: ['high', 'medium', 'low', 'missing'] },
+              expiryDate: { type: 'string', enum: ['high', 'medium', 'low', 'missing'] },
+              occupation: { type: 'string', enum: ['high', 'medium', 'low', 'missing'] },
+              sponsorCompanyName: { type: 'string', enum: ['high', 'medium', 'low', 'missing'] }
+            },
+            required: ['overall', 'fullName', 'iqamaNumber', 'issueDate', 'expiryDate', 'occupation', 'sponsorCompanyName']
+          },
+          warnings: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Short factual warnings about glare, blur, partial cropping, missing fields, or Hijri-only dates.'
+          }
+        },
+        required: [
+          'isIqamaDocument',
+          'fullName',
+          'iqamaNumber',
+          'issueDateGregorian',
+          'issueDateRaw',
+          'issueDateCalendar',
+          'expiryDateGregorian',
+          'expiryDateRaw',
+          'expiryDateCalendar',
+          'occupation',
+          'sponsorCompanyName',
+          'confidence',
+          'warnings'
+        ]
+      };
+
+      const systemInstruction = [
+        'You are an accurate OCR extractor for Saudi Arabia Resident ID (Iqama / Muqeem) cards and scanned PDFs.',
+        'Extract only text clearly visible on the document. Never invent, guess, or fabricate missing values.',
+        'Convert any Arabic-Indic numerals (٠١٢٣٤٥٦٧٨٩) to Western digits (0-9) for iqamaNumber and dates.',
+        'Distinguish Hijri years (roughly 1350-1500) from Gregorian years (roughly 1950-2100).',
+        'IMPORTANT: Do NOT attempt mental Hijri-to-Gregorian conversion. If a date is printed ONLY in Hijri, set its calendar to "hijri", copy the printed value to *DateRaw, set *DateGregorian to null, and add a concise warning asking HR to verify/enter the Gregorian equivalent.',
+        'Extract the sponsor / employer / establishment / company name (الكفيل / صاحب العمل / اسم المنشأة) into sponsorCompanyName in Arabic or English exactly as clearly printed (prefer English if both appear).',
+        'If a field is unreadable or absent, return null and set its confidence to "missing".',
+        'Prefer the English full name and English occupation when both Arabic and English are printed.'
+      ].join(' ');
+
+      const interaction = await gemini.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        input: [
+          contentBlock,
+          {
+            type: 'text',
+            text: 'Extract the Iqama card fields into the required JSON schema.'
+          }
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: extractionSchema
+        },
+        store: false
+      });
+
+      const rawOutput = interaction.output_text?.trim();
+      if (!rawOutput) {
+        return res.status(502).json({
+          success: false,
+          error: 'Could not read structured text from this image. Try a clearer photo or enter fields manually.'
+        });
+      }
+
+      let parsed: any;
+      try {
+        parsed = JSON.parse(rawOutput);
+      } catch {
+        return res.status(502).json({
+          success: false,
+          error: 'OCR returned an unexpected format. Please retry or enter fields manually.'
+        });
+      }
+
+      const warnings: string[] = Array.isArray(parsed.warnings)
+        ? parsed.warnings.filter((w: unknown): w is string => typeof w === 'string' && w.trim().length > 0).slice(0, 8)
+        : [];
+
+      if (parsed.isIqamaDocument === false) {
+        warnings.unshift('This upload may not be a Saudi Iqama / Resident ID card. Please verify every field manually.');
+      }
+
+      const normalizedIqama = normalizeIqamaDigits(parsed.iqamaNumber);
+      let iqamaNumber: string | null = normalizedIqama || null;
+      if (iqamaNumber && !/^[12]\d{9}$/.test(iqamaNumber)) {
+        warnings.push(`Extracted ID "${iqamaNumber}" does not match the standard 10-digit Iqama format (starting with 1 or 2). Please verify.`);
+      }
+
+      const issueDate = isValidIsoDate(parsed.issueDateGregorian);
+      const expiryDate = isValidIsoDate(parsed.expiryDateGregorian);
+      const issueDateRaw = typeof parsed.issueDateRaw === 'string' && parsed.issueDateRaw.trim() ? normalizeArabicDigits(parsed.issueDateRaw.trim()) : null;
+      const expiryDateRaw = typeof parsed.expiryDateRaw === 'string' && parsed.expiryDateRaw.trim() ? normalizeArabicDigits(parsed.expiryDateRaw.trim()) : null;
+      const issueDateCalendar = parsed.issueDateCalendar === 'gregorian' || parsed.issueDateCalendar === 'hijri' || parsed.issueDateCalendar === 'unknown'
+        ? parsed.issueDateCalendar
+        : (issueDate ? 'gregorian' : (issueDateRaw ? 'unknown' : null));
+      const expiryDateCalendar = parsed.expiryDateCalendar === 'gregorian' || parsed.expiryDateCalendar === 'hijri' || parsed.expiryDateCalendar === 'unknown'
+        ? parsed.expiryDateCalendar
+        : (expiryDate ? 'gregorian' : (expiryDateRaw ? 'unknown' : null));
+
+      if (issueDateCalendar === 'hijri' && !issueDate && issueDateRaw) {
+        const msg = `Issue date appears to be Hijri (${issueDateRaw}). Please verify and enter the Gregorian date manually.`;
+        if (!warnings.some((w) => w.toLowerCase().includes('issue date') && w.toLowerCase().includes('hijri'))) {
+          warnings.push(msg);
+        }
+      }
+      if (expiryDateCalendar === 'hijri' && !expiryDate && expiryDateRaw) {
+        const msg = `Expiry date appears to be Hijri (${expiryDateRaw}). Please verify and enter the Gregorian date manually.`;
+        if (!warnings.some((w) => w.toLowerCase().includes('expiry date') && w.toLowerCase().includes('hijri'))) {
+          warnings.push(msg);
+        }
+      }
+
+      const fullName = typeof parsed.fullName === 'string' && parsed.fullName.trim() ? parsed.fullName.trim() : null;
+      const occupation = typeof parsed.occupation === 'string' && parsed.occupation.trim() ? parsed.occupation.trim() : null;
+      const sponsorCompanyName = typeof parsed.sponsorCompanyName === 'string' && parsed.sponsorCompanyName.trim()
+        ? parsed.sponsorCompanyName.trim()
+        : null;
+
+      const safeLevel = (val: unknown, present: boolean) => {
+        if (!present) return 'missing' as const;
+        if (val === 'high' || val === 'medium' || val === 'low') return val;
+        return 'medium' as const;
+      };
+
+      const sponsorConfidence = safeLevel(parsed.confidence?.sponsorCompanyName, Boolean(sponsorCompanyName));
+
+      const confidence = {
+        overall: (parsed.confidence?.overall === 'high' || parsed.confidence?.overall === 'medium' || parsed.confidence?.overall === 'low')
+          ? parsed.confidence.overall
+          : 'low',
+        fullName: safeLevel(parsed.confidence?.fullName, Boolean(fullName)),
+        iqamaNumber: safeLevel(parsed.confidence?.iqamaNumber, Boolean(iqamaNumber)),
+        issueDate: safeLevel(parsed.confidence?.issueDate, Boolean(issueDate || issueDateRaw)),
+        expiryDate: safeLevel(parsed.confidence?.expiryDate, Boolean(expiryDate || expiryDateRaw)),
+        occupation: safeLevel(parsed.confidence?.occupation, Boolean(occupation)),
+        sponsorCompanyName: sponsorConfidence
+      };
+
+      return res.json({
+        success: true,
+        isIqamaDocument: parsed.isIqamaDocument !== false,
+        extracted: {
+          fullName,
+          iqamaNumber,
+          issueDate,
+          expiryDate,
+          issueDateRaw,
+          expiryDateRaw,
+          issueDateCalendar,
+          expiryDateCalendar,
+          occupation,
+          sponsorCompanyName,
+          sponsorConfidence
+        },
+        confidence,
+        warnings
+      });
+    } catch (err: any) {
+      const status = err?.status || err?.statusCode || 500;
+      const rawMessage = String(err?.message || 'Failed to extract Iqama details.');
+      console.error('[IQAMA OCR EXTRACTION ERROR]:', rawMessage);
+
+      if (status === 401 || status === 403 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
+        return res.status(502).json({
+          success: false,
+          error: 'AI extraction key was rejected. Please verify GEMINI_API_KEY in Settings > Secrets.'
+        });
+      }
+      if (status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+        return res.status(429).json({
+          success: false,
+          error: 'AI extraction rate limit reached. Please wait a moment and retry, or enter fields manually.'
+        });
+      }
+      return res.status(502).json({
+        success: false,
+        error: 'Could not extract fields from the uploaded Iqama. Please retry with a clearer image or enter details manually.'
+      });
+    }
   });
 
   // Complete Profile Endpoint for Approved Users Post-Login
