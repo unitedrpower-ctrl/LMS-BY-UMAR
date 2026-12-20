@@ -15,6 +15,12 @@ import {
   Sparkles,
   AlertTriangle
 } from 'lucide-react';
+import {
+  buildWorkerQrPayload,
+  generateWorkerQrDataUrl,
+  renderDigitalPassPngDataUrl,
+  resolveWorkerAvatarPngDataUrl
+} from '../utils/digitalPassExport';
 
 interface WorkerQRCodeModalProps {
   worker: User;
@@ -139,7 +145,10 @@ const WorkerQRCodeModalContent: React.FC<WorkerQRCodeModalProps> = ({
   onClose
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [avatarDataUrl, setAvatarDataUrl] = useState<string>('');
   const [qrError, setQrError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<boolean>(false);
   const [copiedToken, setCopiedToken] = useState<boolean>(false);
   const [isGenerating, setIsGenerating] = useState<boolean>(true);
@@ -152,63 +161,45 @@ const WorkerQRCodeModalContent: React.FC<WorkerQRCodeModalProps> = ({
   const safeDesignation = String(worker?.designation || safeWorkerRole);
   const safeDailyRate = Number.isFinite(Number(worker?.dailyRate)) ? Number(worker?.dailyRate) : 0;
   const safeIqamaId = String(worker?.iqamaId || '');
-  const safeSiteId = String(worker?.siteId || site?.id || '');
   const safeSiteName = String(site?.name || 'Corporate HQ');
   const safeSiteLocation = String(site?.location || 'Head Office');
   const safeCompanyName = String(companyName || '').trim() || 'Company Workspace';
 
   // Structured QR payload containing worker identity and attendance authentication info
-  const qrPayload = React.useMemo(() => JSON.stringify({
-    type: 'WORKER_ATTENDANCE_QR',
-    version: '1.0',
-    userId: safeWorkerId,
-    name: safeWorkerName,
-    role: safeWorkerRole,
-    siteId: safeSiteId,
-    iqamaId: safeIqamaId,
-    companyId: String(worker?.companyId || ''),
-    generatedAt: new Date().toISOString().split('T')[0]
-  }), [safeWorkerId, safeWorkerName, safeWorkerRole, safeSiteId, safeIqamaId, worker?.companyId]);
+  const qrPayload = React.useMemo(
+    () => buildWorkerQrPayload(worker, site),
+    [worker?.id, worker?.name, worker?.role, worker?.siteId, worker?.iqamaId, worker?.companyId, site?.id]
+  );
 
   useEffect(() => {
     let isMounted = true;
     setIsGenerating(true);
     setQrError(null);
+    setDownloadError(null);
 
-    try {
-      QRCode.toDataURL(qrPayload, {
-        width: 400,
-        margin: 2,
-        errorCorrectionLevel: 'H',
-        color: {
-          dark: '#0f172a',
-          light: '#ffffff'
+    Promise.all([
+      generateWorkerQrDataUrl(worker, site, 400),
+      resolveWorkerAvatarPngDataUrl(worker?.avatar, safeWorkerName, 240).catch(() => '')
+    ])
+      .then(([qrUrl, resolvedAvatar]) => {
+        if (isMounted) {
+          setQrDataUrl(qrUrl);
+          if (resolvedAvatar) setAvatarDataUrl(resolvedAvatar);
+          setIsGenerating(false);
         }
       })
-        .then((url) => {
-          if (isMounted) {
-            setQrDataUrl(url);
-            setIsGenerating(false);
-          }
-        })
-        .catch((err) => {
-          console.error('Failed to generate QR code:', err);
-          if (isMounted) {
-            setQrError(err?.message || 'Unable to generate QR graphic.');
-            setIsGenerating(false);
-          }
-        });
-    } catch (err: any) {
-      if (isMounted) {
-        setQrError(err?.message || 'Unable to initialize QR encoder.');
-        setIsGenerating(false);
-      }
-    }
+      .catch((err) => {
+        console.error('Failed to generate QR code:', err);
+        if (isMounted) {
+          setQrError(err?.message || 'Unable to generate QR graphic.');
+          setIsGenerating(false);
+        }
+      });
 
     return () => {
       isMounted = false;
     };
-  }, [qrPayload]);
+  }, [qrPayload, worker?.avatar, safeWorkerName]);
 
   // Close on Escape key
   useEffect(() => {
@@ -235,118 +226,49 @@ const WorkerQRCodeModalContent: React.FC<WorkerQRCodeModalProps> = ({
     }
   };
 
-  const handleDownloadBadge = () => {
-    if (!qrDataUrl) return;
-
+  const handleDownloadBadge = async () => {
+    if (!qrDataUrl || isDownloading) return;
+    setIsDownloading(true);
+    setDownloadError(null);
     try {
-      const canvas = document.createElement('canvas');
-      const width = 600;
-      const height = 900;
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-      bgGrad.addColorStop(0, '#0f172a');
-      bgGrad.addColorStop(0.25, '#1e293b');
-      bgGrad.addColorStop(1, '#0f172a');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, width, height);
-
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(0, 0, width, 12);
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 24px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(safeCompanyName.toUpperCase(), width / 2, 54);
-
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '14px system-ui, sans-serif';
-      ctx.fillText('OFFICIAL WORKFORCE ATTENDANCE BADGE', width / 2, 80);
-
-      ctx.fillStyle = '#ffffff';
-      roundRect(ctx, 40, 110, 520, 740, 24);
-      ctx.fill();
-
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 26px system-ui, sans-serif';
-      ctx.fillText(safeWorkerName, width / 2, 170);
-
-      ctx.fillStyle = '#4f46e5';
-      ctx.font = 'bold 16px system-ui, sans-serif';
-      ctx.fillText(
-        `${safeDesignation.toUpperCase()} • ${safeSiteName}`,
-        width / 2,
-        200
-      );
-
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(70, 225);
-      ctx.lineTo(530, 225);
-      ctx.stroke();
-
-      const qrImage = new Image();
-      qrImage.crossOrigin = 'anonymous';
-      qrImage.onload = () => {
-        try {
-          ctx.drawImage(qrImage, 130, 250, 340, 340);
-
-          ctx.fillStyle = '#64748b';
-          ctx.font = '13px system-ui, sans-serif';
-          ctx.textAlign = 'left';
-
-          const leftX = 80;
-          const rightX = 330;
-          let y = 630;
-
-          ctx.fillText('WORKER ID:', leftX, y);
-          ctx.fillText('IQAMA / ID:', rightX, y);
-          y += 22;
-          ctx.fillStyle = '#0f172a';
-          ctx.font = 'bold 16px system-ui, sans-serif';
-          ctx.fillText(safeWorkerId, leftX, y);
-          ctx.fillText(safeIqamaId || 'N/A', rightX, y);
-
-          y += 40;
-          ctx.fillStyle = '#64748b';
-          ctx.font = '13px system-ui, sans-serif';
-          ctx.fillText('DAILY WAGE RATE:', leftX, y);
-          ctx.fillText('ISSUED DATE:', rightX, y);
-          y += 22;
-          ctx.fillStyle = '#0f172a';
-          ctx.font = 'bold 16px system-ui, sans-serif';
-          ctx.fillText(`SAR ${safeDailyRate.toFixed(2)} / Day`, leftX, y);
-          ctx.fillText(new Date().toISOString().split('T')[0], rightX, y);
-
-          ctx.fillStyle = '#94a3b8';
-          ctx.font = '11px system-ui, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(
-            'Scan this badge at site checkpoints or mobile supervisor camera.',
-            width / 2,
-            810
-          );
-
-          const link = document.createElement('a');
-          link.download = `${safeWorkerName.replace(/\s+/g, '_')}_QR_Badge.png`;
-          link.href = canvas.toDataURL('image/png');
-          link.click();
-        } catch (drawErr) {
-          console.error('Canvas draw error during badge download:', drawErr);
-        }
-      };
-      qrImage.src = qrDataUrl;
-    } catch (err) {
+      const pngDataUrl = await renderDigitalPassPngDataUrl({
+        worker,
+        site,
+        companyName: safeCompanyName,
+        qrDataUrl,
+        avatarDataUrl: avatarDataUrl || undefined
+      });
+      const link = document.createElement('a');
+      link.download = `${safeWorkerName.replace(/\s+/g, '_')}_Digital_Pass.png`;
+      link.href = pngDataUrl;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (err: any) {
       console.error('Failed to export QR Badge PNG:', err);
+      setDownloadError(err?.message || 'Could not export Digital Pass PNG.');
+    } finally {
+      setIsDownloading(false);
     }
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     try {
+      // Ensure every image inside the badge card is decoded before print capture
+      const imgs = Array.from(badgeCardRef.current?.querySelectorAll('img') ?? []) as HTMLImageElement[];
+      await Promise.all(
+        imgs.map((img) => {
+          if (img.complete && typeof img.decode === 'function') {
+            return img.decode().catch(() => {});
+          }
+          return new Promise<void>((resolve) => {
+            const done = () => resolve();
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+            setTimeout(done, 1500);
+          });
+        })
+      );
       window.print();
     } catch (err) {
       console.error('Print trigger error:', err);
@@ -420,11 +342,19 @@ const WorkerQRCodeModalContent: React.FC<WorkerQRCodeModalProps> = ({
 
             {/* Worker Identity Row */}
             <div className="mt-4 flex items-center gap-4">
-              <UserAvatar
-                src={worker?.avatar}
-                name={safeWorkerName}
-                className="w-16 h-16 rounded-2xl object-cover border-2 border-indigo-500/50 shadow-md flex-shrink-0"
-              />
+              {avatarDataUrl ? (
+                <img
+                  src={avatarDataUrl}
+                  alt={safeWorkerName}
+                  className="w-16 h-16 rounded-2xl object-cover border-2 border-indigo-500/50 shadow-md flex-shrink-0"
+                />
+              ) : (
+                <UserAvatar
+                  src={worker?.avatar}
+                  name={safeWorkerName}
+                  className="w-16 h-16 rounded-2xl object-cover border-2 border-indigo-500/50 shadow-md flex-shrink-0"
+                />
+              )}
               <div className="min-w-0">
                 <h4 className="text-lg font-black text-white truncate">
                   {safeWorkerName}
@@ -484,16 +414,22 @@ const WorkerQRCodeModalContent: React.FC<WorkerQRCodeModalProps> = ({
             </div>
           </div>
 
+          {downloadError && (
+            <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+              {downloadError}
+            </div>
+          )}
+
           {/* Action Buttons */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 print:hidden">
             <button
               type="button"
               onClick={handleDownloadBadge}
-              disabled={isGenerating || !qrDataUrl}
+              disabled={isGenerating || isDownloading || !qrDataUrl}
               className="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-sm cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              <span>Download</span>
+              <span>{isDownloading ? 'Exporting...' : 'Download'}</span>
             </button>
 
             <button

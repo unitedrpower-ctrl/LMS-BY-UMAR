@@ -1405,6 +1405,66 @@ async function startServer() {
     });
   });
 
+  // Safe image proxy for embedding external worker photos in PNG/DOCX Digital Pass exports (CORS-free)
+  app.get('/api/proxy-image', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Missing url parameter.' });
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'Invalid image URL.' });
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return res.status(400).json({ error: 'Only http/https image URLs are allowed.' });
+    }
+    const host = parsed.hostname.toLowerCase();
+    // Basic SSRF guard against loopback, link-local, and private RFC1918 addresses
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return res.status(403).json({ error: 'Forbidden image host.' });
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        headers: { 'Accept': 'image/*' }
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        return res.status(502).json({ error: `Upstream image returned ${upstream.status}.` });
+      }
+      const contentType = upstream.headers.get('content-type') || '';
+      if (!contentType.startsWith('image/')) {
+        return res.status(415).json({ error: 'Target URL did not return an image.' });
+      }
+      const arrayBuf = await upstream.arrayBuffer();
+      if (arrayBuf.byteLength > 5 * 1024 * 1024) {
+        return res.status(413).json({ error: 'Image exceeds 5MB proxy limit.' });
+      }
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.send(Buffer.from(arrayBuf));
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Failed to fetch image.' });
+    }
+  });
+
   // Real-Time Server-Sent Events (SSE) stream for attendance and worker status
   app.get('/api/events/attendance', (req: Request, res: Response) => {
     res.writeHead(200, {

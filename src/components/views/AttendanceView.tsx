@@ -26,7 +26,8 @@ import {
   RefreshCw,
   Palmtree,
   Stethoscope,
-  RotateCcw
+  RotateCcw,
+  FileSpreadsheet
 } from 'lucide-react';
 import { bulkUpdateAttendanceApi } from '../../lib/api';
 
@@ -343,6 +344,204 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
   };
 
+  // Safe formatting & HTML escaping helpers for totals, print, and CSV exports
+  const formatTotalCount = (value: number): string => {
+    const safe = Number.isFinite(value) ? value : 0;
+    return Number.isInteger(safe) ? String(safe) : safe.toFixed(1);
+  };
+
+  const escapeHtml = (value: string | number | undefined | null): string => {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  };
+
+  const csvCell = (value: string | number | undefined | null): string => {
+    const raw = String(value ?? '');
+    if (/[",\n\r]/.test(raw)) {
+      return `"${raw.replace(/"/g, '""')}"`;
+    }
+    return raw;
+  };
+
+  // Pure, filter-aware monthly matrix totals calculation (single source of truth for UI footer, Print/PDF, and CSV)
+  const computeMatrixTotals = React.useCallback(
+    (workers: User[]) => {
+      const daily = daysArray.map((d) => ({
+        day: d,
+        dateStr: `${selectedMonth}-${String(d).padStart(2, '0')}`,
+        p: 0,
+        hd: 0,
+        halfDay: 0,
+        a: 0,
+        l: 0,
+        ot: 0
+      }));
+
+      let totalP = 0;
+      let totalHD = 0;
+      let totalHalfDay = 0;
+      let totalA = 0;
+      let totalL = 0;
+      let totalOT = 0;
+
+      workers.forEach((lab) => {
+        daysArray.forEach((d, idx) => {
+          const dayEntry = daily[idx];
+          const rec = attendanceList.find(
+            (a) => a.userId === lab.id && a.date === dayEntry.dateStr
+          );
+          if (!rec) return;
+
+          if (rec.status === 'Present') {
+            dayEntry.p += 1;
+            totalP += 1;
+          } else if (rec.status === 'Holiday') {
+            dayEntry.hd += 1;
+            totalHD += 1;
+          } else if (rec.status === 'Absent' || rec.autoAbsentReason === 'MISSING_OUT_14H') {
+            dayEntry.a += 1;
+            totalA += 1;
+          } else if (rec.status === 'Leave') {
+            dayEntry.l += 1;
+            totalL += 1;
+          } else if (rec.status === 'Half-Day') {
+            dayEntry.p += 0.5;
+            totalP += 0.5;
+            dayEntry.halfDay += 1;
+            totalHalfDay += 1;
+          }
+
+          const otVal = Number(rec.overtimeHours);
+          if (Number.isFinite(otVal) && otVal > 0) {
+            dayEntry.ot += otVal;
+            totalOT += otVal;
+          }
+        });
+      });
+
+      return { daily, totalP, totalHD, totalHalfDay, totalA, totalL, totalOT };
+    },
+    [daysArray, selectedMonth, attendanceList]
+  );
+
+  const matrixTotals = React.useMemo(
+    () => computeMatrixTotals(siteLaborers),
+    [computeMatrixTotals, siteLaborers]
+  );
+
+  // CSV / Excel Export handler for Monthly Attendance Matrix (includes company header, active filters, rows, and Total row)
+  const handleExportMatrixCsv = (mode: 'all' | 'selected') => {
+    const workersToExport = mode === 'selected'
+      ? siteLaborers.filter((w) => selectedWorkerIds.includes(w.id))
+      : siteLaborers;
+
+    if (workersToExport.length === 0) {
+      setToastNotification('No workers match the current filter/selection to export.');
+      setTimeout(() => setToastNotification(null), 2500);
+      return;
+    }
+
+    const totals = computeMatrixTotals(workersToExport);
+    const companyName = tenantCompany?.name || 'Company Workspace';
+    const siteName = activeSite?.name || 'All Sites';
+    const rows: string[][] = [
+      ['Company', companyName],
+      ['Report', 'Monthly Attendance Matrix'],
+      ['Month', selectedMonth],
+      ['Construction Site', siteName],
+      ['Sponsor / Kafeel Filter', selectedSponsor],
+      ['Export Scope', mode === 'selected' ? `Selected Workers (${workersToExport.length})` : `All Visible Workers (${workersToExport.length})`],
+      ['Generated Date', todayStr],
+      [],
+      [
+        'Worker ID',
+        'Worker Name',
+        'Sponsor / Kafeel',
+        ...daysArray.map((d) => `${d} (${getDayInitial(d)})`),
+        'Total P',
+        'Total HD',
+        'Total A',
+        'Total L/SL',
+        'Total OT (hrs)'
+      ]
+    ];
+
+    workersToExport.forEach((lab) => {
+      let pCnt = 0;
+      let hdCnt = 0;
+      let aCnt = 0;
+      let lCnt = 0;
+      let otSum = 0;
+
+      const dayCodes = daysArray.map((d) => {
+        const dStr = `${selectedMonth}-${String(d).padStart(2, '0')}`;
+        const rec = attendanceList.find((a) => a.userId === lab.id && a.date === dStr);
+        if (!rec) return '-';
+
+        const otVal = Number(rec.overtimeHours);
+        if (Number.isFinite(otVal) && otVal > 0) otSum += otVal;
+
+        if (rec.status === 'Present') { pCnt += 1; return 'P'; }
+        if (rec.status === 'Holiday') { hdCnt += 1; return 'HD'; }
+        if (rec.status === 'Absent' || rec.autoAbsentReason === 'MISSING_OUT_14H') { aCnt += 1; return 'A'; }
+        if (rec.status === 'Leave') { lCnt += 1; return 'L/SL'; }
+        if (rec.status === 'Half-Day') { pCnt += 0.5; return 'HD (0.5)'; }
+        return '-';
+      });
+
+      rows.push([
+        lab.loginSerial || lab.id.slice(-6),
+        lab.name,
+        lab.sponsorName || 'Direct Hire',
+        ...dayCodes,
+        formatTotalCount(pCnt),
+        formatTotalCount(hdCnt),
+        formatTotalCount(aCnt),
+        formatTotalCount(lCnt),
+        formatTotalCount(otSum)
+      ]);
+    });
+
+    // Footer Total summary row (daily breakdown + end-of-month cumulative totals)
+    rows.push([
+      'TOTAL',
+      `${workersToExport.length} Worker${workersToExport.length === 1 ? '' : 's'}`,
+      selectedSponsor,
+      ...totals.daily.map((d) => {
+        const parts: string[] = [`P:${formatTotalCount(d.p)}`];
+        if (d.hd > 0) parts.push(`HD:${formatTotalCount(d.hd)}`);
+        if (d.a > 0) parts.push(`A:${formatTotalCount(d.a)}`);
+        if (d.l > 0) parts.push(`L:${formatTotalCount(d.l)}`);
+        if (d.halfDay > 0) parts.push(`Half:${d.halfDay}`);
+        return parts.join(' ');
+      }),
+      formatTotalCount(totals.totalP),
+      formatTotalCount(totals.totalHD),
+      formatTotalCount(totals.totalA),
+      formatTotalCount(totals.totalL),
+      formatTotalCount(totals.totalOT)
+    ]);
+
+    const csvContent = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeSite = siteName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'site';
+    link.href = url;
+    link.download = `attendance-matrix-${selectedMonth}-${safeSite}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setToastNotification(`Exported ${workersToExport.length} worker rows + Total summary row to CSV.`);
+    setTimeout(() => setToastNotification(null), 3000);
+  };
+
   // PRINTING HANDLER FOR ATTENDANCE REPORT (ALL OR SELECTED)
   const handlePrintAttendance = (mode: 'all' | 'selected') => {
     const workersToPrint = mode === 'selected'
@@ -353,6 +552,25 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       alert('Please select at least one worker to print.');
       return;
     }
+
+    let dailyP = 0;
+    let dailyHD = 0;
+    let dailyA = 0;
+    let dailyL = 0;
+    let dailyOT = 0;
+
+    workersToPrint.forEach((lab) => {
+      const draft = draftAttendance[lab.id];
+      const status = draft?.status;
+      if (status === 'Present') dailyP += 1;
+      else if (status === 'Holiday') dailyHD += 1;
+      else if (status === 'Half-Day') { dailyP += 0.5; dailyHD += 1; }
+      else if (status === 'Absent' || draft?.autoAbsentReason === 'MISSING_OUT_14H') dailyA += 1;
+      else if (status === 'Leave') dailyL += 1;
+
+      const otVal = Number(draft?.overtimeHours);
+      if (Number.isFinite(otVal) && otVal > 0) dailyOT += otVal;
+    });
 
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
@@ -374,8 +592,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             tr:nth-child(even) { background: #f8fafc; }
             .status-present { color: #15803d; font-weight: bold; }
             .status-half { color: #b45309; font-weight: bold; }
-            .status-absent { color: #b91c1c; font-weight: bold; }
-            .signatures { display: flex; justify-content: space-between; margin-top: 50px; padding-top: 30px; border-top: 1px solid #cbd5e1; font-size: 11px; }
+            .status-leave { color: #b45309; font-weight: bold; }
+            .status-holiday { color: #1d4ed8; font-weight: bold; }
+            .status-none { color: #64748b; }
+            tfoot, tfoot tr { page-break-inside: avoid; break-inside: avoid; }
+            tfoot td { background: #0f172a; color: #ffffff; font-weight: 700; border-top: 2px solid #0f172a; padding: 9px 10px; }
+            tr { page-break-inside: avoid; break-inside: avoid; }
+            .signatures { display: flex; justify-content: space-between; margin-top: 50px; padding-top: 30px; border-top: 1px solid #cbd5e1; font-size: 11px; page-break-inside: avoid; break-inside: avoid; }
             @media print {
               body { padding: 0; }
               button { display: none; }
@@ -385,8 +608,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <body>
           <div class="header">
             <div>
-              <div class="company-title">${tenantCompany?.name || 'Company Workspace'}</div>
-              <div style="font-size: 13px; color: #475569;">Daily Labor Attendance & Shift Verification Sheet${tenantCompany?.crNumber ? ` • CR: ${tenantCompany.crNumber}` : ''}</div>
+              <div class="company-title">${escapeHtml(tenantCompany?.name || 'Company Workspace')}</div>
+              <div style="font-size: 13px; color: #475569;">Daily Labor Attendance & Shift Verification Sheet${tenantCompany?.crNumber ? ` • CR: ${escapeHtml(tenantCompany.crNumber)}` : ''}</div>
             </div>
             <div>
               <span class="badge">MODE: ${mode === 'all' ? 'FULL SITE ROLL CALL' : 'SELECTED WORKERS FILTER'}</span>
@@ -394,10 +617,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </div>
 
           <div class="meta-bar">
-            <div><strong>Construction Site:</strong> ${activeSite?.name || 'N/A'}</div>
-            <div><strong>Attendance Date:</strong> ${selectedDate}</div>
-            <div><strong>Sponsor Filter:</strong> ${selectedSponsor}</div>
-            <div><strong>Supervisor:</strong> ${currentUser.name}</div>
+            <div><strong>Construction Site:</strong> ${escapeHtml(activeSite?.name || 'N/A')}</div>
+            <div><strong>Attendance Date:</strong> ${escapeHtml(selectedDate)}</div>
+            <div><strong>Sponsor Filter:</strong> ${escapeHtml(selectedSponsor)}</div>
+            <div><strong>Supervisor:</strong> ${escapeHtml(currentUser.name)}</div>
             <div><strong>Total Workers Logged:</strong> ${workersToPrint.length}</div>
             <div><strong>Standard Shift:</strong> 10 Hours / Day</div>
           </div>
@@ -417,22 +640,48 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </thead>
             <tbody>
               ${workersToPrint.map((lab, index) => {
-                const draft = draftAttendance[lab.id] || { status: 'Present', notes: '', overtimeHours: 0 };
-                const stClass = draft.status === 'Present' ? 'status-present' : draft.status === 'Half-Day' ? 'status-half' : 'status-absent';
+                const draft = draftAttendance[lab.id];
+                const status = draft?.status;
+                const stClass = status === 'Present'
+                  ? 'status-present'
+                  : status === 'Holiday'
+                  ? 'status-holiday'
+                  : status === 'Half-Day'
+                  ? 'status-half'
+                  : status === 'Leave'
+                  ? 'status-leave'
+                  : status === 'Absent'
+                  ? 'status-absent'
+                  : 'status-none';
+                const weight = status === 'Present' || status === 'Holiday' || status === 'Leave'
+                  ? '1.0'
+                  : status === 'Half-Day'
+                  ? '0.5'
+                  : '0.0';
+                const otVal = Number(draft?.overtimeHours);
+                const safeOt = Number.isFinite(otVal) && otVal > 0 ? `+${formatTotalCount(otVal)} hrs` : '-';
                 return `
                   <tr>
                     <td>${index + 1}</td>
-                    <td><strong>${lab.name}</strong></td>
-                    <td><code style="font-weight:bold;">${lab.iqamaId || 'N/A'}</code></td>
-                    <td>${lab.sponsorName || 'Direct Hire'}</td>
-                    <td>${lab.designation || 'Laborer'}</td>
-                    <td class="${stClass}">${draft.status} (${draft.status === 'Present' ? '1.0' : draft.status === 'Half-Day' ? '0.5' : '0.0'})</td>
-                    <td><strong>${draft.overtimeHours ? '+' + draft.overtimeHours + ' hrs' : '-'}</strong></td>
-                    <td style="font-style:italic;">${draft.notes || '-'}</td>
+                    <td><strong>${escapeHtml(lab.name)}</strong></td>
+                    <td><code style="font-weight:bold;">${escapeHtml(lab.iqamaId || 'N/A')}</code></td>
+                    <td>${escapeHtml(lab.sponsorName || 'Direct Hire')}</td>
+                    <td>${escapeHtml(lab.designation || 'Laborer')}</td>
+                    <td class="${stClass}">${escapeHtml(status || 'Unmarked')} (${weight})</td>
+                    <td><strong>${safeOt}</strong></td>
+                    <td style="font-style:italic;">${escapeHtml(draft?.notes || '-')}</td>
                   </tr>
                 `;
               }).join('')}
             </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="5">TOTAL (${workersToPrint.length} Workers)</td>
+                <td>P: ${formatTotalCount(dailyP)} • HD: ${formatTotalCount(dailyHD)} • A: ${formatTotalCount(dailyA)} • L/SL: ${formatTotalCount(dailyL)}</td>
+                <td>${dailyOT > 0 ? `+${formatTotalCount(dailyOT)} hrs` : '0 hrs'}</td>
+                <td>Filter: ${escapeHtml(selectedSponsor)}</td>
+              </tr>
+            </tfoot>
           </table>
 
           <div class="signatures">
@@ -466,6 +715,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       return;
     }
 
+    const printTotals = computeMatrixTotals(workersToPrint);
+
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
 
@@ -473,7 +724,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Monthly Attendance Matrix (1-31) - ${selectedMonth}</title>
+          <title>Monthly Attendance Matrix (1-31) - ${escapeHtml(selectedMonth)}</title>
           <style>
             @page { size: A4 landscape; margin: 5mm; }
             body { font-family: system-ui, -apple-system, sans-serif; padding: 15px; color: #0f172a; line-height: 1.2; font-size: 10px; }
@@ -482,6 +733,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             .badge { background: #0f172a; color: white; padding: 4px 8px; border-radius: 4px; font-size: 10px; font-weight: bold; }
             .meta-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #e2e8f0; padding: 8px; border-radius: 6px; font-size: 10px; margin-bottom: 12px; }
             table { width: 100%; border-collapse: collapse; font-size: 9px; margin-top: 5px; table-layout: auto; }
+            thead { display: table-header-group; }
+            tr { page-break-inside: avoid; break-inside: avoid; }
             th, td { border: 1px solid #cbd5e1; text-align: center; padding: 3px 2px; }
             th { background: #0f172a; color: white; text-transform: uppercase; font-size: 8px; font-weight: bold; }
             .th-worker { text-align: left; padding-left: 6px; }
@@ -492,7 +745,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             .st-a { color: #b91c1c; font-weight: bold; }
             .st-l { color: #b45309; font-weight: bold; }
             .st-none { color: #cbd5e1; }
-            .signatures { display: flex; justify-content: space-between; margin-top: 30px; padding-top: 15px; border-top: 1px solid #cbd5e1; font-size: 10px; }
+            tfoot, tfoot tr { page-break-inside: avoid; break-inside: avoid; }
+            tfoot td { background: #0f172a; color: #ffffff; font-weight: 700; border-color: #334155; font-size: 7.5px; vertical-align: top; padding: 4px 1px; line-height: 1.25; }
+            tfoot .tfoot-label { text-align: left; padding: 5px 6px; font-size: 8.5px; vertical-align: middle; }
+            tfoot .tfoot-sub { display: block; font-weight: 600; font-size: 6.5px; margin-top: 1px; }
+            tfoot .tot-p { background: #065f46; color: #ffffff; font-size: 9px; vertical-align: middle; }
+            tfoot .tot-hd { background: #1e40af; color: #ffffff; font-size: 9px; vertical-align: middle; }
+            tfoot .tot-a { background: #991b1b; color: #ffffff; font-size: 9px; vertical-align: middle; }
+            tfoot .tot-l { background: #b45309; color: #ffffff; font-size: 9px; vertical-align: middle; }
+            tfoot .tot-ot { background: #3730a3; color: #ffffff; font-size: 9px; vertical-align: middle; }
+            .signatures { display: flex; justify-content: space-between; margin-top: 24px; padding-top: 12px; border-top: 1px solid #cbd5e1; font-size: 10px; page-break-inside: avoid; break-inside: avoid; }
             @media print {
               body { padding: 0; }
               button { display: none; }
@@ -502,19 +764,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <body>
           <div class="header">
             <div>
-              <div class="company-title">${tenantCompany?.name || 'Company Workspace'}</div>
-              <div style="font-size: 11px; color: #475569;">Full Monthly 1-31 Days Labor Attendance Matrix Sheet${tenantCompany?.crNumber ? ` • CR: ${tenantCompany.crNumber}` : ''}</div>
+              <div class="company-title">${escapeHtml(tenantCompany?.name || 'Company Workspace')}</div>
+              <div style="font-size: 11px; color: #475569;">Full Monthly 1-31 Days Labor Attendance Matrix Sheet${tenantCompany?.crNumber ? ` • CR: ${escapeHtml(tenantCompany.crNumber)}` : ''}</div>
             </div>
             <div>
-              <span class="badge">MONTH: ${selectedMonth} (A4 LANDSCAPE)</span>
+              <span class="badge">MONTH: ${escapeHtml(selectedMonth)} • ${mode === 'selected' ? 'SELECTED' : 'ALL'} (A4 LANDSCAPE)</span>
             </div>
           </div>
 
           <div class="meta-bar">
-            <div><strong>Construction Site:</strong> ${activeSite?.name || 'All Sites'}</div>
-            <div><strong>Sponsor Agency:</strong> ${selectedSponsor}</div>
+            <div><strong>Construction Site:</strong> ${escapeHtml(activeSite?.name || 'All Sites')}</div>
+            <div><strong>Sponsor Agency:</strong> ${escapeHtml(selectedSponsor)}</div>
             <div><strong>Total Workforce:</strong> ${workersToPrint.length} Workers</div>
-            <div><strong>Generated Date:</strong> ${todayStr}</div>
+            <div><strong>Generated Date:</strong> ${escapeHtml(todayStr)}</div>
           </div>
 
           <table>
@@ -548,19 +810,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   const fri = isFridayDay(d);
 
                   if (rec) {
-                    if (rec.status === 'Present') { pCnt++; }
-                    else if (rec.status === 'Holiday') { hdCnt++; }
-                    else if (rec.status === 'Absent') { aCnt++; }
-                    else if (rec.status === 'Leave') { lCnt++; }
+                    if (rec.status === 'Present') { pCnt += 1; }
+                    else if (rec.status === 'Holiday') { hdCnt += 1; }
+                    else if (rec.status === 'Absent' || rec.autoAbsentReason === 'MISSING_OUT_14H') { aCnt += 1; }
+                    else if (rec.status === 'Leave') { lCnt += 1; }
                     else if (rec.status === 'Half-Day') { pCnt += 0.5; }
-                    if (rec.overtimeHours) { otSum += rec.overtimeHours; }
+                    const otVal = Number(rec.overtimeHours);
+                    if (Number.isFinite(otVal) && otVal > 0) { otSum += otVal; }
                   }
 
                   let badge = '-';
                   let cls = 'st-none';
                   if (rec?.status === 'Present') { badge = 'P'; cls = 'st-p'; }
                   else if (rec?.status === 'Holiday') { badge = 'HD'; cls = 'st-hd'; }
-                  else if (rec?.status === 'Absent') { badge = 'A'; cls = 'st-a'; }
+                  else if (rec?.status === 'Absent' || rec?.autoAbsentReason === 'MISSING_OUT_14H') { badge = 'A'; cls = 'st-a'; }
                   else if (rec?.status === 'Leave') { badge = 'L'; cls = 'st-l'; }
                   else if (rec?.status === 'Half-Day') { badge = 'HD'; cls = 'st-hd'; }
 
@@ -569,25 +832,43 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
                 return `
                   <tr>
-                    <td class="td-worker" style="font-family: monospace;">${lab.loginSerial || lab.id.slice(-6)}</td>
-                    <td class="td-worker">${lab.name}</td>
-                    <td style="font-size:8px;">${lab.sponsorName || 'Direct'}</td>
+                    <td class="td-worker" style="font-family: monospace;">${escapeHtml(lab.loginSerial || lab.id.slice(-6))}</td>
+                    <td class="td-worker">${escapeHtml(lab.name)}</td>
+                    <td style="font-size:8px;">${escapeHtml(lab.sponsorName || 'Direct')}</td>
                     ${dayCells}
-                    <td style="font-weight:bold; background:#ecfdf5; color:#047857;">${pCnt}</td>
-                    <td style="font-weight:bold; background:#eff6ff; color:#1d4ed8;">${hdCnt}</td>
-                    <td style="font-weight:bold; background:#fef2f2; color:#b91c1c;">${aCnt}</td>
-                    <td style="font-weight:bold; background:#fffbeb; color:#b45309;">${lCnt}</td>
-                    <td style="font-weight:bold; background:#e0e7ff; color:#3730a3;">${otSum ? '+' + otSum : '0'}</td>
+                    <td style="font-weight:bold; background:#ecfdf5; color:#047857;">${formatTotalCount(pCnt)}</td>
+                    <td style="font-weight:bold; background:#eff6ff; color:#1d4ed8;">${formatTotalCount(hdCnt)}</td>
+                    <td style="font-weight:bold; background:#fef2f2; color:#b91c1c;">${formatTotalCount(aCnt)}</td>
+                    <td style="font-weight:bold; background:#fffbeb; color:#b45309;">${formatTotalCount(lCnt)}</td>
+                    <td style="font-weight:bold; background:#e0e7ff; color:#3730a3;">${otSum > 0 ? '+' + formatTotalCount(otSum) : '0'}</td>
                   </tr>
                 `;
               }).join('')}
             </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="3" class="tfoot-label">TOTAL (${workersToPrint.length} Workers)<span class="tfoot-sub" style="color:#94a3b8;">Daily P / HD / A / L</span></td>
+                ${printTotals.daily.map((d) => {
+                  const extras = [
+                    d.hd > 0 ? `<span class="tfoot-sub" style="color:#93c5fd;">H:${formatTotalCount(d.hd)}</span>` : '',
+                    d.a > 0 ? `<span class="tfoot-sub" style="color:#fca5a5;">A:${formatTotalCount(d.a)}</span>` : '',
+                    d.l > 0 ? `<span class="tfoot-sub" style="color:#fcd34d;">L:${formatTotalCount(d.l)}</span>` : ''
+                  ].filter(Boolean).join('');
+                  return `<td><span style="color:#6ee7b7;">${formatTotalCount(d.p)}</span>${extras}</td>`;
+                }).join('')}
+                <td class="tot-p">${formatTotalCount(printTotals.totalP)}</td>
+                <td class="tot-hd">${formatTotalCount(printTotals.totalHD)}</td>
+                <td class="tot-a">${formatTotalCount(printTotals.totalA)}</td>
+                <td class="tot-l">${formatTotalCount(printTotals.totalL)}</td>
+                <td class="tot-ot">${printTotals.totalOT > 0 ? '+' + formatTotalCount(printTotals.totalOT) : '0'}</td>
+              </tr>
+            </tfoot>
           </table>
 
           <div class="signatures">
             <div>
               <div>____________________________________</div>
-              <div>Marked By: ${currentUser.name} (${currentUser.role})</div>
+              <div>Marked By: ${escapeHtml(currentUser.name)} (${escapeHtml(currentUser.role)})</div>
             </div>
             <div>
               <div>____________________________________</div>
@@ -1230,6 +1511,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <Printer className="w-3.5 h-3.5" />
                 Print Selected Matrix ({selectedWorkerIds.length})
               </button>
+
+              <button
+                id="btn-export-matrix-csv"
+                type="button"
+                onClick={() => handleExportMatrixCsv(selectedWorkerIds.length > 0 ? 'selected' : 'all')}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 border border-emerald-500 transition-all cursor-pointer"
+                title={selectedWorkerIds.length > 0 ? 'Export selected workers and Total row to CSV/Excel' : 'Export all visible workers and Total row to CSV/Excel'}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-100" />
+                {selectedWorkerIds.length > 0
+                  ? `Export CSV (${selectedWorkerIds.length})`
+                  : `Export CSV (${siteLaborers.length})`}
+              </button>
             </>
           )}
         </div>
@@ -1265,9 +1559,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </button>
           </div>
 
-          <div className="overflow-x-auto p-2">
+          <div className="overflow-auto max-h-[70vh] px-2 pb-2">
             <table className="w-full text-center text-xs border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-10">
                 <tr className="bg-slate-100 text-slate-700 uppercase font-bold text-[10px]">
                   <th className="p-2 text-left w-6 border border-slate-200">Sel</th>
                   <th className="p-2 text-left w-24 border border-slate-200">Worker ID</th>
@@ -1428,6 +1722,63 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   })
                 )}
               </tbody>
+              <tfoot className="sticky bottom-0 z-10">
+                <tr className="bg-slate-900 text-white text-[10px] font-bold">
+                  <td
+                    colSpan={4}
+                    className="p-2 text-left bg-slate-900 border border-slate-700 whitespace-nowrap"
+                    title={`Active filter — Site: ${activeSite?.name || 'All Sites'}, Sponsor: ${selectedSponsor}, Month: ${selectedMonth}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-white">
+                        Total ({siteLaborers.length})
+                      </span>
+                      <span className="text-[9px] font-medium text-slate-300">
+                        P / HD / A / L
+                      </span>
+                    </div>
+                  </td>
+                  {matrixTotals.daily.map((d) => {
+                    const hasExtra = d.hd > 0 || d.a > 0 || d.l > 0;
+                    const tooltip = `Day ${d.day} (${d.dateStr}): P=${formatTotalCount(d.p)}, HD=${formatTotalCount(d.hd)}${d.halfDay > 0 ? ` (Half-Day: ${d.halfDay})` : ''}, A=${formatTotalCount(d.a)}, L/SL=${formatTotalCount(d.l)}, OT=${formatTotalCount(d.ot)}h`;
+                    return (
+                      <td
+                        key={d.day}
+                        title={tooltip}
+                        className={`p-1 border border-slate-700 align-top min-w-[32px] ${
+                          isFridayDay(d.day) ? 'bg-slate-800' : 'bg-slate-900'
+                        }`}
+                      >
+                        <div className="text-[9px] font-black text-emerald-300 leading-tight whitespace-nowrap">
+                          P:{formatTotalCount(d.p)}
+                        </div>
+                        {hasExtra && (
+                          <div className="flex flex-col gap-0.5 mt-0.5 text-[8px] font-bold leading-none">
+                            {d.hd > 0 && <span className="text-blue-300">HD:{formatTotalCount(d.hd)}</span>}
+                            {d.a > 0 && <span className="text-rose-300">A:{formatTotalCount(d.a)}</span>}
+                            {d.l > 0 && <span className="text-amber-300">L:{formatTotalCount(d.l)}</span>}
+                          </div>
+                        )}
+                      </td>
+                    );
+                  })}
+                  <td className="p-2 bg-emerald-800 text-white font-black border border-slate-700" title="Total Present (P)">
+                    {formatTotalCount(matrixTotals.totalP)}
+                  </td>
+                  <td className="p-2 bg-blue-800 text-white font-black border border-slate-700" title="Total Holiday (HD)">
+                    {formatTotalCount(matrixTotals.totalHD)}
+                  </td>
+                  <td className="p-2 bg-rose-800 text-white font-black border border-slate-700" title="Total Absent (A)">
+                    {formatTotalCount(matrixTotals.totalA)}
+                  </td>
+                  <td className="p-2 bg-amber-700 text-white font-black border border-slate-700" title="Total Leave / Sick Leave (L/SL)">
+                    {formatTotalCount(matrixTotals.totalL)}
+                  </td>
+                  <td className="p-2 bg-indigo-800 text-white font-black border border-slate-700" title="Total Overtime Hours (OT)">
+                    {matrixTotals.totalOT > 0 ? `+${formatTotalCount(matrixTotals.totalOT)}` : '0'}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
 

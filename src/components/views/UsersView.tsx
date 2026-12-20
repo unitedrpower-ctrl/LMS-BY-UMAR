@@ -27,9 +27,11 @@ import {
   Crown,
   Sparkles,
   CheckCircle2,
-  QrCode
+  QrCode,
+  FileDown
 } from 'lucide-react';
 import { WorkerQRCodeModal } from '../WorkerQRCodeModal';
+import { generateBulkDigitalPassesDocx, triggerBlobDownload } from '../../utils/digitalPassExport';
 import { 
   downloadLaborCredentialsExcelApi, 
   getInvitationsApi, 
@@ -78,6 +80,11 @@ export const UsersView: React.FC<UsersViewProps> = ({
   const [userForPassword, setUserForPassword] = useState<User | null>(null);
   const [manualPasswordInput, setManualPasswordInput] = useState('');
   const [randomPasswordResult, setRandomPasswordResult] = useState('');
+  // Bulk Digital Pass (.docx) Export & Selection State
+  const [selectedPassUserIds, setSelectedPassUserIds] = useState<string[]>([]);
+  const [isExportingPassesDocx, setIsExportingPassesDocx] = useState(false);
+  const [passesExportProgress, setPassesExportProgress] = useState<string | null>(null);
+  const [passesExportMessage, setPassesExportMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [passwordSuccessMsg, setPasswordSuccessMsg] = useState('');
 
   // Requirement 3: Owner Invitation State
@@ -178,6 +185,64 @@ export const UsersView: React.FC<UsersViewProps> = ({
     return isNotPending && matchesSearch && matchesRole;
   });
 
+  const allVisibleSelected =
+    filteredUsers.length > 0 && filteredUsers.every((u) => selectedPassUserIds.includes(u.id));
+
+  const toggleSelectPassUser = (id: string) => {
+    setSelectedPassUserIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllVisiblePassUsers = () => {
+    if (allVisibleSelected) {
+      setSelectedPassUserIds((prev) => prev.filter((id) => !filteredUsers.some((u) => u.id === id)));
+    } else {
+      const merged = new Set([...selectedPassUserIds, ...filteredUsers.map((u) => u.id)]);
+      setSelectedPassUserIds(Array.from(merged));
+    }
+  };
+
+  const handleBulkExportDigitalPassesDocx = async () => {
+    const targets = selectedPassUserIds.length > 0
+      ? users.filter((u) => selectedPassUserIds.includes(u.id))
+      : filteredUsers;
+
+    if (targets.length === 0) {
+      setPassesExportMessage({ type: 'error', text: 'No workers match the current filter or selection.' });
+      return;
+    }
+
+    setIsExportingPassesDocx(true);
+    setPassesExportMessage(null);
+    setPassesExportProgress(`0/${targets.length}`);
+    try {
+      const companyLabel = tenantCompany?.name?.trim() || 'Company Workspace';
+      const blob = await generateBulkDigitalPassesDocx({
+        workers: targets,
+        sites,
+        companyName: companyLabel,
+        onProgress: (done, total) => setPassesExportProgress(`${done}/${total}`)
+      });
+      const slug = companyLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'Company';
+      const today = new Date().toISOString().split('T')[0];
+      triggerBlobDownload(blob, `${slug}_Digital_Passes_${today}.docx`);
+      setPassesExportMessage({
+        type: 'success',
+        text: `Downloaded ${targets.length} Digital Pass${targets.length === 1 ? '' : 'es'} in Word (.docx) format (${Math.ceil(targets.length / 4)} A4 page${Math.ceil(targets.length / 4) === 1 ? '' : 's'}).`
+      });
+    } catch (err: any) {
+      console.error('Bulk Digital Pass DOCX export failed:', err);
+      setPassesExportMessage({
+        type: 'error',
+        text: err?.message || 'Failed to generate bulk Digital Passes (.docx).'
+      });
+    } finally {
+      setIsExportingPassesDocx(false);
+      setPassesExportProgress(null);
+    }
+  };
+
   const handleApproveUser = (pendingUser: User, approvedRole: UserRole, assignedSiteId?: string) => {
     onSaveUser({
       ...pendingUser,
@@ -268,6 +333,22 @@ export const UsersView: React.FC<UsersViewProps> = ({
         {allowAddStaffWorkers && (
           <div className="flex items-center gap-2 flex-wrap">
             <button
+              id="btn-download-all-digital-passes"
+              type="button"
+              onClick={handleBulkExportDigitalPassesDocx}
+              disabled={isExportingPassesDocx || filteredUsers.length === 0}
+              className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50"
+              title="Download printable Word (.docx) sheet of Digital Attendance Passes (4 cards per A4 page)"
+            >
+              <FileDown className="w-4 h-4" />
+              {isExportingPassesDocx
+                ? `Building Passes (${passesExportProgress || '...'})`
+                : selectedPassUserIds.length > 0
+                  ? `Download Selected Passes (${selectedPassUserIds.length}) (.docx)`
+                  : `Download All Digital Passes (.docx)`}
+            </button>
+
+            <button
               id="btn-export-labor-credentials"
               onClick={() => downloadLaborCredentialsExcelApi()}
               className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all border border-slate-700 cursor-pointer"
@@ -287,6 +368,25 @@ export const UsersView: React.FC<UsersViewProps> = ({
           </div>
         )}
       </div>
+
+      {passesExportMessage && (
+        <div
+          className={`p-3 rounded-xl text-xs font-bold flex items-center justify-between gap-2 border ${
+            passesExportMessage.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <span>{passesExportMessage.text}</span>
+          <button
+            type="button"
+            onClick={() => setPassesExportMessage(null)}
+            className="text-[11px] underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Requirement 3: Owner-Driven Role Invitation System Panel */}
       {allowAddStaffWorkers && (currentUserRole === 'Owner' || currentUserRole === 'Super Admin' || allowAddStaffWorkers) && (
@@ -561,6 +661,15 @@ export const UsersView: React.FC<UsersViewProps> = ({
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-900 text-slate-300 uppercase font-bold text-[10px] tracking-wider">
               <tr>
+                <th className="p-3.5 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAllVisiblePassUsers}
+                    aria-label="Select all visible workers for Digital Pass export"
+                    className="w-3.5 h-3.5 rounded border-slate-500 text-amber-500 focus:ring-amber-400 cursor-pointer"
+                  />
+                </th>
                 <th className="p-3.5">User Profile & Photo</th>
                 <th className="p-3.5">Status</th>
                 <th className="p-3.5">Role</th>
@@ -575,9 +684,19 @@ export const UsersView: React.FC<UsersViewProps> = ({
               {filteredUsers.map((u) => {
                 const site = sites.find((s) => s.id === u.siteId);
                 const isInactive = u.status === 'Inactive';
+                const isSelectedForPass = selectedPassUserIds.includes(u.id);
 
                 return (
-                  <tr key={u.id} className={`hover:bg-slate-50/80 transition-colors ${isInactive ? 'opacity-70 bg-slate-50/50' : ''}`}>
+                  <tr key={u.id} className={`hover:bg-slate-50/80 transition-colors ${isInactive ? 'opacity-70 bg-slate-50/50' : ''} ${isSelectedForPass ? 'bg-amber-50/40' : ''}`}>
+                    <td className="p-3.5">
+                      <input
+                        type="checkbox"
+                        checked={isSelectedForPass}
+                        onChange={() => toggleSelectPassUser(u.id)}
+                        aria-label={`Select ${u.name} for Digital Pass export`}
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-amber-500 focus:ring-amber-400 cursor-pointer"
+                      />
+                    </td>
                     <td className="p-3.5 font-bold text-slate-900 flex items-center gap-3">
                       <UserAvatar
                         src={u.avatar}
